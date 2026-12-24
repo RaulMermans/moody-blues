@@ -31,7 +31,8 @@ playwright/.cache/
 .env.*
 !.env.example
 
-# Local artifacts
+# Local artifacts. A cassette holds unredacted answers
+*cassette*.json
 .artifacts/
 .moody-local/
 *.log

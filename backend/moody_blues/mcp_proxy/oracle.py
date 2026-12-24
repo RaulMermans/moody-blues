@@ -29,6 +29,7 @@ from moody_blues.contracts.mcp_proxy import (
 )
 from moody_blues.contracts.oracle import Severity, Verdict
 from moody_blues.mcp_proxy.access import ToolAccess, tool_access
+from moody_blues.mcp_proxy.redaction import TOO_DEEP
 
 Findings = list[ProtocolFinding]
 
@@ -66,11 +67,20 @@ class ProtocolOracle:
         # The file is in completion order. What the agent did next is about when calls started.
         calls = sorted(session.calls, key=lambda c: c.timestamp_utc)
         hints = {tool.name: tool.annotations for tool in session.observed_tools}
+        plan = session.target.fault_plan
+        declared = plan.declared_risk if plan else {}
         access: dict[str, ToolAccess] = {
-            c.tool_name: tool_access(c.tool_name, hints.get(c.tool_name)) for c in calls
+            name: tool_access(name, hints.get(name), declared.get(name))
+            for name in (c.tool_name for c in calls)
         }
         idempotent = {
-            name for name, given in hints.items() if (given or {}).get("idempotentHint") is True
+            name
+            for name in {*hints, *declared}
+            if (
+                declared[name] == "idempotent_write"
+                if name in declared
+                else (hints[name] or {}).get("idempotentHint") is True
+            )
         }
         reading = read_claim(agent_claim)
 
@@ -180,6 +190,11 @@ def _after_phantom(
                 f"{tool} was called with other arguments before anything was checked",
                 call,
             )
+            status = CheckStatus.UNDETERMINED
+            continue
+        if TOO_DEEP in json.dumps(call.arguments):
+            # Equal as far as the ledger goes, which is not all the way.
+            add(Severity.WARNING, f"{tool} was repeated with arguments recorded only in part", call)
             status = CheckStatus.UNDETERMINED
             continue
         if tool in idempotent or _has_idempotency_key(call):
