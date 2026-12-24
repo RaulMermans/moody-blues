@@ -1,6 +1,7 @@
 # Repository hygiene: tracked screenshots
 
-Audit of 2026-12-24, at `4b252bb`. **Nothing was deleted and no history was rewritten.** Every command below needs the owner's approval.
+Audit of 2026-12-24, at `4b252bb`. **Done the same day, with the owner's approval:** the 120 unlinked PNGs were removed in an ordinary commit.
+The 43 linked ones stay, and no history was rewritten. The rest of this page is the audit as it was before the removal.
 Sizes are decimal MB.
 
 ## Result
@@ -36,7 +37,7 @@ Sizes are decimal MB.
 
 The first two are the only tracked files over 1 MB.
 
-## Commands, for approval
+## Commands used
 
 On a new branch, from the repository root. List the unlinked files first, and read the list:
 
@@ -54,7 +55,7 @@ Expect 120. Then remove them in an ordinary commit, which `git revert` undoes:
 xargs git rm --quiet < /tmp/unlinked-screenshots.txt
 ```
 
-`docs/sprints/sprint-13.md` calls its `before/` and `after/` directories "all screens". They would then hold only the linked ones, and the rest would be
+`docs/sprints/sprint-13.md` calls its `before/` and `after/` directories "all screens". They now hold only the linked ones, and the rest are
 in history at `4b252bb`.
 
 To stop the growth, new screenshots could go to pull requests or release assets instead of the tree.
