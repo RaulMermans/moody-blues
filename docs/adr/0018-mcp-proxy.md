@@ -1,6 +1,6 @@
 # ADR 0018: An observational MCP proxy on FastMCP
 
-**Status:** accepted, 2026-12-24.
+**Status:** accepted, 2026-12-24. Amended by [ADR 0019](0019-proxy-faults-and-protocol-oracle.md), which adds faults and a verdict from the ledger.
 
 ## Context
 

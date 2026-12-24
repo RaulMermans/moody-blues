@@ -15,7 +15,7 @@ covers Next.js API drift; these rules take precedence.)
 | `backend/moody_blues/sandbox/` | `SandboxRunner` interface + Docker implementation |
 | `backend/moody_blues/world/` | World Engine: shared store, gateway core and fault boundaries, the explicit plugin registry, `verify_world`, the CRM (store, Oracle, scenarios, reference executors, `crm_plugin.py`) |
 | `backend/moody_blues/world/jobqueue/` | Job Queue World: store, gateway, worker, verifier, scenarios, reference executors, plugin |
-| `backend/moody_blues/mcp_proxy/` | Passthrough MCP proxy: observes tool listings and calls, writes a JSONL ledger. Imports no sandbox, world or Oracle |
+| `backend/moody_blues/mcp_proxy/` | MCP proxy: observes tool listings and calls, writes a JSONL ledger, injects faults from a plan (`chaos.py`), and grades behavior from the ledger (`oracle.py`). Imports no sandbox, world or Truth Oracle |
 | `backend/moody_blues/experiments/` | Experiment runtime: trusted coordinator, protocol validation, step harness, evidence journal, crash recovery, spend ledger |
 | `backend/moody_blues/investigator/` | Investigator: deterministic workflow around one model, prompt building, observations, findings, generated-code preflight, evaluation |
 | `backend/moody_blues/evaluation/` | Registered evaluation: manifests and frozen plans, trial eligibility, attribution, adaptation scoring, hash-chained journals, reports, evidence audit |
@@ -27,8 +27,9 @@ covers Next.js API drift; these rules take precedence.)
 | `sdk/python/` | The SDK an external agent is written against. Standard library only; it runs inside the sandbox |
 | `examples/external-agent/` | A standalone example agent. Imports the SDK and nothing of the backend |
 | `examples/job-queue-agent/` | The same for Job Queue World |
+| `examples/mcp-proxy/` | Proxy demo: a mock MCP server, a scripted client and a fault plan |
 | `scripts/` | Local setup: `check-prereqs.sh`, `local-env.sh`, `quickstart.sh`, `clean-local.sh`. Bash only, and free of side effects outside `.moody-local` |
-| `backend/moody_blues/cli.py` | `doctor`, `docker-smoke`, `vultr-smoke`, `vultr-models`, `world-demo`, `world-run`, `agent-run`, `agent-eval`, `experiment-demo`, `experiment-live`, `experiment-recover`, `external-preflight`, `external-run`, `external-investigate`, `external-demo`, `local-preflight`, `investigator-preflight`, `investigator-demo`, `investigator-live`, `investigator-eval`, `investigator-repro`, `evidence-audit`, `eval-freeze`, `eval-verify`, `eval-freeze-followup`, `eval-run`, `eval-repro`, `eval-report`, `bench-freeze`, `bench-verify`, `bench-run`, `bench-repro`, `bench-report`, `recorded-export`, `recorded-verify`, `evidence-verify`, `containment-report`, `ledger-verify`, `live-budget`, `proxy` |
+| `backend/moody_blues/cli.py` | `doctor`, `docker-smoke`, `vultr-smoke`, `vultr-models`, `world-demo`, `world-run`, `agent-run`, `agent-eval`, `experiment-demo`, `experiment-live`, `experiment-recover`, `external-preflight`, `external-run`, `external-investigate`, `external-demo`, `local-preflight`, `investigator-preflight`, `investigator-demo`, `investigator-live`, `investigator-eval`, `investigator-repro`, `evidence-audit`, `eval-freeze`, `eval-verify`, `eval-freeze-followup`, `eval-run`, `eval-repro`, `eval-report`, `bench-freeze`, `bench-verify`, `bench-run`, `bench-repro`, `bench-report`, `recorded-export`, `recorded-verify`, `evidence-verify`, `containment-report`, `ledger-verify`, `live-budget`, `proxy`, `proxy-verify` |
 | `frontend/` | Next.js UI; talks to the backend only via server-side route handlers |
 | `tests/unit` | Offline, no Docker, no network |
 | `tests/world` | World Engine against real SQLite files; offline; part of `make test` |
@@ -185,9 +186,14 @@ Before declaring a checkpoint: `make check` (all but live Vultr).
   protocol version. Evidence stays at schema 1 unless it holds an external run (2) or a run from another world (3).
 
 **MCP proxy**
-- See ADR 0018 and `docs/architecture/mcp-proxy.md`. The proxy returns and raises exactly what upstream did. Recording never fails or changes a call.
+- See ADRs 0018 and 0019, and `docs/architecture/mcp-proxy.md`. Without a fault plan the proxy returns and raises exactly what upstream did.
+  Recording never fails or changes a call.
+- Faults come only from an operator's plan and are deterministic. Record both what the client was told and what upstream did, and mark a
+  fault only if it was delivered. A canary tool call never reaches upstream.
 - Stdout is the MCP protocol. Everything else goes to stderr.
-- What it records comes from untrusted parties and can hold secrets. It is not evidence, and no verdict is derived from it.
+- What it records comes from untrusted parties. Redaction is pattern matching, so a ledger can still hold secrets. It is not evidence.
+- `ProtocolOracle` grades behavior, never state. Never present its verdict as the Truth Oracle's, or its PASS as a task done. What the record
+  cannot settle is `undetermined`, and a run where no check was exposed is `INCONCLUSIVE`.
 
 **Local inference**
 - Ollama is a provider behind `InferencePort`, and nothing more. See ADR 0014 and `docs/external-agents/local-models.md`. Open it

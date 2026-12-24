@@ -1,1 +1,3 @@
-"""Passthrough MCP proxy that observes and never changes a call. Needs no Docker and no world."""
+"""MCP proxy: observes calls, injects planned faults, and grades how the agent dealt with them.
+
+Needs no Docker and no world."""

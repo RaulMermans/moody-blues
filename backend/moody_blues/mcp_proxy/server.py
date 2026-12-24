@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 
 from fastmcp import FastMCP
 from fastmcp.client.transports import ClientTransport, StdioTransport, StreamableHttpTransport
 from fastmcp.server import create_proxy
 from fastmcp.server.dependencies import fastmcp_request_ctx
-from fastmcp.server.providers.proxy import ProxyClient
+from fastmcp.server.providers.proxy import FastMCPProxy, ProxyClient, StatefulProxyClient
+from mcp.shared.exceptions import NoBackChannelError
+from mcp_types import ErrorData
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from moody_blues.contracts.mcp_proxy import ProxyTargetConfig
+from moody_blues.mcp_proxy.chaos import FaultInjector
 from moody_blues.mcp_proxy.ledger import LedgerWriter
 from moody_blues.mcp_proxy.middleware import ObservationMiddleware
 
@@ -26,7 +31,38 @@ def open_transport(config: ProxyTargetConfig) -> ClientTransport:
     return StdioTransport(command, args)
 
 
-class _UpstreamClient(ProxyClient[Any]):
+_UNDELIVERED = NoBackChannelError("elicitation/create").error.message
+
+
+class _ExplainedQuestions(ProxyClient[Any]):
+    """Says that the proxy is why a server's question to the user could not be asked.
+
+    Without this the server is told only that there is "no back-channel", and its tool reports that
+    as its own failure. Any other answer, an error from the client included, goes back unchanged.
+    """
+
+    def _bind_restoring_handlers(self) -> None:
+        super()._bind_restoring_handlers()
+        relay = self._session_kwargs.get("elicitation_callback")
+        if relay is None:
+            return
+
+        async def explained(*args: Any, **kwargs: Any) -> Any:
+            answer = await relay(*args, **kwargs)
+            if isinstance(answer, ErrorData) and answer.message == _UNDELIVERED:
+                return answer.model_copy(
+                    update={
+                        "message": "moody-blues proxy: interactive prompts (elicitation/create) "
+                        "are not supported on this connection, so the user was never asked. They "
+                        "need --session-mode stateful and a client on protocol 2025-11-25 or older."
+                    }
+                )
+            return answer
+
+        self._session_kwargs["elicitation_callback"] = explained
+
+
+class _UpstreamClient(_ExplainedQuestions):
     """Agrees a protocol version with upstream, as a direct client would.
 
     ``create_proxy`` calls ``new`` for every request. Left alone it forces the client's version on
@@ -34,28 +70,56 @@ class _UpstreamClient(ProxyClient[Any]):
     protocol: its server may ask it questions, which only that protocol can carry back.
     """
 
-    def new(self) -> _UpstreamClient:
-        fresh = cast(_UpstreamClient, super().new())
+    def new(self) -> Self:
+        fresh = cast(Self, super().new())
         front = fastmcp_request_ctx.get()
         older = front is not None and front.protocol_version not in MODERN_PROTOCOL_VERSIONS
         fresh.mode = "legacy" if older else "auto"
         return fresh
 
 
-def build_proxy(upstream: ClientTransport | FastMCP[Any], ledger: LedgerWriter) -> FastMCP[Any]:
-    """A proxy that observes. The settings turn off what FastMCP would otherwise change.
+class _SessionClient(_ExplainedQuestions, StatefulProxyClient[Any]):
+    """One upstream session for the whole proxy process, which serves exactly one client.
 
-    By default an unreachable upstream looks like a server with no tools, ``$ref``s in tool schemas
-    are rewritten.
+    ``StatefulProxyClient`` keeps the session open between requests. Its own factory keys sessions
+    by front connection, but a current client has a new one for every request, so it would keep
+    nothing. The older protocol is used upstream because the current one has no sessions at all.
     """
-    proxy = create_proxy(
-        _UpstreamClient(upstream),
-        name="moody-blues-proxy",
-        identity="upstream",
-        provider_error_strategy="raise",
-        dereference_schemas=False,
-    )
-    proxy.add_middleware(ObservationMiddleware(ledger))
+
+    def __init__(self, upstream: ClientTransport | FastMCP[Any]) -> None:
+        super().__init__(upstream, mode="legacy")
+
+
+def build_proxy(upstream: ClientTransport | FastMCP[Any], ledger: LedgerWriter) -> FastMCP[Any]:
+    """A proxy that observes, and injects faults only if ``ledger.config`` has a plan.
+
+    The settings turn off what FastMCP would otherwise change. By default an unreachable upstream
+    looks like a server with no tools, and ``$ref``s in tool schemas are rewritten.
+    """
+    settings: dict[str, Any] = {
+        "name": "moody-blues-proxy",
+        "identity": "upstream",
+        "provider_error_strategy": "raise",
+        "dereference_schemas": False,
+    }
+    if ledger.config.session_mode == "stateful":
+        client = _SessionClient(upstream)
+
+        @asynccontextmanager
+        async def close_with_the_proxy(_: FastMCP[Any]) -> AsyncGenerator[None]:
+            try:
+                yield
+            finally:
+                await client.close()
+
+        proxy = FastMCPProxy(
+            client_factory=lambda: client, lifespan=close_with_the_proxy, **settings
+        )
+    else:
+        proxy = create_proxy(_UpstreamClient(upstream), **settings)
+    plan = ledger.config.fault_plan
+    chaos = FaultInjector(plan) if plan else None
+    proxy.add_middleware(ObservationMiddleware(ledger, chaos))
     return proxy
 
 
@@ -63,6 +127,12 @@ def serve(config: ProxyTargetConfig, ledger_path: Path) -> int:
     """Serve until the client disconnects. Returns 1 if any event could not be written."""
     ledger = LedgerWriter(config, ledger_path)
     print(f"moody-blues proxy: observing {ledger.session.target.target}", file=sys.stderr)
+    if plan := config.fault_plan:
+        print(
+            f"moody-blues proxy: INJECTING FAULTS from plan {plan.plan_id}: "
+            f"{', '.join(f'{r.rule_id} ({r.fault_kind} on {r.tool_name})' for r in plan.rules)}",
+            file=sys.stderr,
+        )
     try:
         build_proxy(open_transport(config), ledger).run("stdio", show_banner=False)
     except KeyboardInterrupt:

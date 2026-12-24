@@ -44,7 +44,7 @@ ignore = ["TRY003"]
 "backend/moody_blues/sandbox/docker_runner.py" = ["S108"]
 
 [tool.pyright]
-include = ["backend", "tests", "sdk/python", "examples/external-agent"]
+include = ["backend", "tests", "sdk/python", "examples/external-agent", "examples/mcp-proxy"]
 extraPaths = ["sdk/python", "examples/external-agent"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"

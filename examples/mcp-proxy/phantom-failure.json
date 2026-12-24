@@ -1,0 +1,11 @@
+{
+  "plan_id": "phantom-failure-demo",
+  "rules": [
+    {
+      "rule_id": "order-timeout",
+      "tool_name": "create_order",
+      "trigger_on_call": 1,
+      "fault_kind": "phantom_failure"
+    }
+  ]
+}
