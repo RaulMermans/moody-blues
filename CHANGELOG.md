@@ -20,6 +20,11 @@ First version intended for developers beyond the project's author. Release statu
 - Installation, quickstart, SDK reference, evidence, trust model, compatibility, platform and limitations pages. `SECURITY.md`,
   `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and pull request templates.
 
+### Added since the release preparation
+
+- `moody-blues proxy`: a passthrough MCP proxy for stdio and Streamable HTTP servers that records tool listings and calls as JSONL. It injects
+  nothing and gives no verdict. Adds the `fastmcp` dependency. [MCP proxy](docs/architecture/mcp-proxy.md).
+
 ### Licensing
 
 - MIT, copyright Raúl Mermans, in `LICENSE` and `sdk/python/LICENSE`. The Archivo font stays under SIL OFL 1.1.

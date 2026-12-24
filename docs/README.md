@@ -29,7 +29,7 @@ More on agents: [Job Queue World](external-agents/job-queue-example.md) · [LLM 
 
 ## How it is built
 
-[Overview](architecture/overview.md) · [World Engine](architecture/world-engine.md) · [Experiment runtime](architecture/experiment-runtime.md) · [Target Agent](architecture/target-agent.md) · [Investigator](architecture/investigator.md) · [Evaluation](architecture/evaluation.md) · [Benchmark](architecture/benchmark.md) · [Evidence API](architecture/evidence-api.md) · [Recorded investigations](architecture/recorded-investigations.md) · [Product experience](architecture/product-experience.md) · [Decisions (ADRs)](adr/) · [Design system](design/README.md) · [Validation](testing/validation.md)
+[Overview](architecture/overview.md) · [World Engine](architecture/world-engine.md) · [Experiment runtime](architecture/experiment-runtime.md) · [Target Agent](architecture/target-agent.md) · [Investigator](architecture/investigator.md) · [MCP proxy](architecture/mcp-proxy.md) · [Evaluation](architecture/evaluation.md) · [Benchmark](architecture/benchmark.md) · [Evidence API](architecture/evidence-api.md) · [Recorded investigations](architecture/recorded-investigations.md) · [Product experience](architecture/product-experience.md) · [Decisions (ADRs)](adr/) · [Design system](design/README.md) · [Validation](testing/validation.md)
 
 ## Operating a deployment
 
