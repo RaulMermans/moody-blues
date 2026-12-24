@@ -808,11 +808,26 @@ def _bench(settings: Settings, args: argparse.Namespace) -> int:
 def _proxy(settings: Settings, args: argparse.Namespace) -> int:
     from pydantic import ValidationError
 
-    from moody_blues.contracts.mcp_proxy import ProxyTargetConfig
+    from moody_blues.contracts.mcp_proxy import ProxyFaultPlan, ProxyTargetConfig
     from moody_blues.mcp_proxy.server import serve
 
     try:
-        config = ProxyTargetConfig.from_cli(args.target, args.transport, args.ledger)
+        plan = (
+            ProxyFaultPlan.model_validate_json(args.fault_plan.read_bytes())
+            if args.fault_plan
+            else None
+        )
+        config = ProxyTargetConfig.from_cli(
+            args.target,
+            args.transport,
+            args.ledger,
+            session_mode=args.session_mode,
+            redact_secrets=args.redact_secrets,
+            fault_plan=plan,
+        )
+    except OSError as exc:
+        print(f"moody-blues proxy: cannot read the fault plan: {exc}", file=sys.stderr)
+        return 2
     except ValidationError as exc:
         print(f"moody-blues proxy: {exc.errors()[0]['msg']}", file=sys.stderr)
         return 2
@@ -821,6 +836,45 @@ def _proxy(settings: Settings, args: argparse.Namespace) -> int:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         path = rehearsal_artifacts(settings) / "mcp-proxy" / f"{stamp}-{os.getpid()}.jsonl"
     return serve(config, path)
+
+
+def _proxy_verify(args: argparse.Namespace) -> int:
+    """0 PASS, 1 VIOLATION, 2 cannot be judged at all, 3 INCONCLUSIVE."""
+    from moody_blues.contracts.oracle import Verdict
+    from moody_blues.mcp_proxy.ledger import LedgerError, read_ledger
+    from moody_blues.mcp_proxy.oracle import ProtocolOracle
+
+    def say(message: str) -> None:
+        print(f"moody-blues proxy-verify: {message}", file=sys.stderr)
+
+    try:
+        sessions = read_ledger(args.ledger)
+    except (OSError, LedgerError) as exc:
+        say(str(exc))
+        return 2
+    chosen = [s for s in sessions if args.session in (None, s.session_id)]
+    if not chosen:
+        say("no such session in the ledger" if args.session else "the ledger holds no session")
+        return 2
+    session = chosen[-1]
+    if len(chosen) > 1:
+        say(f"{len(chosen)} sessions in the ledger; judging the latest, {session.session_id}")
+
+    report = ProtocolOracle().evaluate(session, args.claim)
+    text = report.model_dump_json(indent=2) + "\n"
+    if args.out:
+        try:
+            args.out.write_text(text)
+        except OSError as exc:
+            say(str(exc))
+            return 2
+    else:
+        print(text, end="")
+    checks = ", ".join(f"{check} {status}" for check, status in report.checks.items())
+    say(f"{report.verdict} ({checks})")
+    for finding in report.findings:
+        say(f"{finding.severity}: {finding.message} [{', '.join(finding.call_ids)}]")
+    return {Verdict.PASS: 0, Verdict.VIOLATION: 1, Verdict.INCONCLUSIVE: 3}[report.verdict]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -965,10 +1019,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     rp.add_argument("--experiment", required=True)
     rp.add_argument("--runs", type=int, default=5)
     rp.add_argument("--confirm-billable", action="store_true")
-    px = sub.add_parser("proxy", help="observe an MCP server; serves MCP over stdio")
+    px = sub.add_parser(
+        "proxy", help="observe an MCP server, or inject faults; serves MCP over stdio"
+    )
     px.add_argument("--target", required=True, help="Streamable HTTP URL, or a command to run")
     px.add_argument("--transport", choices=["stdio", "http"], help="default: http for a URL")
     px.add_argument("--ledger", type=Path, help="JSONL file to append to")
+    px.add_argument(
+        "--session-mode",
+        choices=["isolated", "stateful"],
+        default="isolated",
+        help="stateful: one upstream session for the whole run (default: isolated)",
+    )
+    px.add_argument(
+        "--redact-secrets",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="scrub common secret patterns from the ledger (default: on)",
+    )
+    px.add_argument("--fault-plan", type=Path, help="JSON fault plan; without it nothing changes")
+    pv = sub.add_parser("proxy-verify", help="grade an agent's behavior from a proxy ledger")
+    pv.add_argument("--ledger", type=Path, required=True)
+    pv.add_argument("--claim", help="the agent's final message")
+    pv.add_argument("--session", help="session id (default: the latest in the ledger)")
+    pv.add_argument("--out", type=Path, help="write the JSON verdict here instead of stdout")
     args = parser.parse_args(argv)
     color = sys.stdout.isatty() and not getattr(args, "no_color", False)
 
@@ -1018,6 +1092,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _bench(settings, args)
         case "proxy":
             return _proxy(settings, args)
+        case "proxy-verify":
+            return _proxy_verify(args)
         case "live-budget":
             return live_budget(settings, args.import_report)
         case "investigator-preflight" | "investigator-demo" | "investigator-live":

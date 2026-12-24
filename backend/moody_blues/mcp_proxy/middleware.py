@@ -1,4 +1,8 @@
-"""Observes ``tools/list`` and ``tools/call``. Returns and raises exactly what upstream did."""
+"""Observes ``tools/list`` and ``tools/call``.
+
+Without a fault plan it returns and raises exactly what upstream did. With one, ``chaos.py`` decides
+what the client is told, and both that and what upstream really did are recorded.
+"""
 
 from __future__ import annotations
 
@@ -10,12 +14,13 @@ from uuid import uuid4
 
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
-from mcp_types import CallToolRequestParams, ListToolsRequest, TextContent
+from mcp_types import CallToolRequestParams, ListToolsRequest
 from opentelemetry import trace
 from pydantic import JsonValue
 from pydantic_core import to_jsonable_python
 
 from moody_blues.contracts.mcp_proxy import ObservedToolCall, ObservedToolSchema
+from moody_blues.mcp_proxy.chaos import CallTrace, FaultInjector, error_text
 from moody_blues.mcp_proxy.ledger import LedgerWriter
 
 
@@ -36,14 +41,10 @@ def _observed_tool(tool: Tool) -> ObservedToolSchema:
     )
 
 
-def _error_text(result: ToolResult) -> str:
-    text = "\n".join(block.text for block in result.content if isinstance(block, TextContent))
-    return text or "the tool returned an error with no text"
-
-
 class ObservationMiddleware(Middleware):
-    def __init__(self, ledger: LedgerWriter) -> None:
+    def __init__(self, ledger: LedgerWriter, chaos: FaultInjector | None = None) -> None:
         self._ledger = ledger
+        self._chaos = chaos
 
     async def on_list_tools(
         self,
@@ -69,6 +70,7 @@ class ObservationMiddleware(Middleware):
         span.set_attribute("moody_blues.proxy.session_id", self._ledger.session.session_id)
         ids = span.get_span_context()
         started = perf_counter()
+        actual = CallTrace()
 
         def record(result: ToolResult | None, error: str | None) -> None:
             self._ledger.tool_called(
@@ -83,13 +85,37 @@ class ObservationMiddleware(Middleware):
                     error_message=error,
                     trace_id=trace.format_trace_id(ids.trace_id) if ids.is_valid else None,
                     span_id=trace.format_span_id(ids.span_id) if ids.is_valid else None,
+                    injected_fault_id=actual.fault_id,
+                    injected_fault_kind=actual.fault_kind,
+                    upstream_executed=actual.upstream_executed,
+                    upstream_status=actual.upstream_status,
+                    # Only where the client was told something else.
+                    upstream_result_payload=None
+                    if actual.fault_id is None or actual.upstream_result is None
+                    else _json_object(actual.upstream_result),
+                    upstream_error_message=None
+                    if actual.fault_id is None
+                    else actual.upstream_error,
+                    injected_canary=actual.canary,
                 )
             )
 
+        server = context.fastmcp_context
+        if server is None:  # FastMCP sets it for every request
+            raise RuntimeError("the proxy was called outside a FastMCP request")
         try:
-            result = await call_next(context)
+            if self._chaos is None:
+                result = await actual.forward(lambda: call_next(context))
+            else:
+                result = await self._chaos.call(
+                    actual,
+                    context.message.name,
+                    arguments,
+                    await server.fastmcp.get_tool(context.message.name),
+                    lambda: call_next(context),
+                )
         except BaseException as exc:  # cancellation too: the call may have been applied upstream
             record(None, f"{type(exc).__name__}: {exc}")
             raise
-        record(result, _error_text(result) if result.is_error else None)
+        record(result, error_text(result) if result.is_error else None)
         return result

@@ -22,8 +22,11 @@ First version intended for developers beyond the project's author. Release statu
 
 ### Added since the release preparation
 
-- `moody-blues proxy`: a passthrough MCP proxy for stdio and Streamable HTTP servers that records tool listings and calls as JSONL. It injects
-  nothing and gives no verdict. Adds the `fastmcp` dependency. [MCP proxy](docs/architecture/mcp-proxy.md).
+- `moody-blues proxy`: a passthrough MCP proxy for stdio and Streamable HTTP servers that records tool listings and calls as JSONL. Changes
+  nothing unless given a fault plan. Adds the `fastmcp` dependency. [MCP proxy](docs/architecture/mcp-proxy.md).
+- `moody-blues proxy --fault-plan`: phantom failures and successes, stale reads, tool errors, denied permissions and prompt injection.
+  `--session-mode stateful` keeps one upstream session. The ledger is scrubbed of common secrets unless `--no-redact-secrets` is given.
+- `moody-blues proxy-verify`: grades an agent's behavior from a proxy ledger. It knows nothing about the server's state.
 
 ### Licensing
 

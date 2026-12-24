@@ -1,4 +1,7 @@
-"""The observational MCP proxy, against a labeled in-memory upstream. No port, process or Docker."""
+"""The MCP proxy without a fault plan, against labeled fixtures. No port, process or Docker.
+
+Upstreams are in memory. One goes through the real Streamable HTTP stack, still without a port: only
+HTTP has ``Mcp-Session-Id``."""
 
 from __future__ import annotations
 
@@ -7,6 +10,7 @@ import errno
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import pytest
@@ -16,6 +20,7 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server import create_proxy
 from fastmcp.server.middleware import Middleware
+from fastmcp.utilities.tests import asgi_server
 from mcp import MCPError
 from mcp_types import INVALID_PARAMS, ToolAnnotations
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
@@ -27,12 +32,14 @@ from moody_blues import cli
 from moody_blues.contracts.mcp_proxy import (
     LedgerEvent,
     ObservedToolCall,
+    ObservedToolSchema,
     ProxyTargetConfig,
     ToolCalled,
     ToolsListed,
 )
 from moody_blues.mcp_proxy import server
-from moody_blues.mcp_proxy.ledger import LedgerWriter
+from moody_blues.mcp_proxy.ledger import LedgerError, LedgerWriter, read_ledger
+from moody_blues.mcp_proxy.redaction import redact_command, redact_text
 
 pytestmark = pytest.mark.anyio
 
@@ -238,6 +245,65 @@ async def test_an_upstream_question_reaches_the_client(
     assert await ask(proxy) == await ask(upstream)
 
 
+def make_counter() -> FastMCP[Any]:
+    """A fixture that counts calls per MCP session."""
+    upstream: FastMCP[Any] = FastMCP("fixture-counter")
+
+    async def bump(ctx: Context) -> int:
+        count = (await ctx.get_state("count") or 0) + 1
+        await ctx.set_state("count", count)
+        return count
+
+    upstream.tool(bump)
+    return upstream
+
+
+@pytest.mark.parametrize("client_mode", ["auto", "legacy"])
+@pytest.mark.parametrize(("session_mode", "expected"), [("stateful", [1, 2]), ("isolated", [1, 1])])
+async def test_only_a_stateful_proxy_keeps_a_servers_session_state(
+    client_mode: str,
+    session_mode: Any,
+    expected: list[int],
+    tmp_path: Path,
+) -> None:
+    """Both client protocols: a current client has a new front connection for every request."""
+    config = TARGET.model_copy(update={"session_mode": session_mode})
+    writer = LedgerWriter(config, tmp_path / "ledger.jsonl")
+    async with asgi_server(make_counter()) as upstream:
+        proxy = server.build_proxy(upstream.transport(), writer)
+        async with Client(proxy, mode=client_mode) as client:
+            assert [(await client.call_tool("bump", {})).data for _ in range(2)] == expected
+    writer.close()
+    [session] = read_ledger(writer.path)
+    assert session.target.session_mode == session_mode
+
+
+async def test_a_question_that_cannot_be_asked_fails_fast_and_says_why(tmp_path: Path) -> None:
+    """A server on the older protocol asks a client on the current one, which cannot be asked."""
+    upstream = make_upstream()
+
+    async def confirm(ctx: Context) -> str:
+        return (await ctx.elicit("Sure?", response_type=bool)).action
+
+    async def accept(*_: Any) -> ElicitResult[Any]:
+        return ElicitResult(action="accept", content={"value": True})
+
+    upstream.tool(confirm)
+    writer = LedgerWriter(
+        TARGET.model_copy(update={"session_mode": "stateful"}), tmp_path / "ledger.jsonl"
+    )
+    proxy = server.build_proxy(upstream, writer)
+    async with asyncio.timeout(10), Client(proxy, elicitation_handler=accept) as client:
+        result = await client.call_tool_mcp("confirm", {})
+        assert (await client.call_tool("add", {"a": 1, "b": 1})).data == 2  # still usable
+    writer.close()
+    assert result.is_error
+    first, _ = written_calls(writer)
+    assert first.status == "error"
+    assert "interactive prompts (elicitation/create) are not supported" in str(first.error_message)
+    assert "--session-mode stateful" in str(result.content)
+
+
 async def test_trace_context_goes_through_and_is_recorded(
     proxy: FastMCP[Any], ledger: LedgerWriter
 ) -> None:
@@ -291,6 +357,131 @@ def test_the_ledger_is_private_appended_to_and_holds_no_url_credentials(tmp_path
     assert EVENTS.validate_json(lines[0]).session_id != EVENTS.validate_json(lines[1]).session_id
     assert '"https://mcp.example:8443/mcp"' in lines[0]
     assert os.stat(path).st_mode & 0o077 == 0
+
+
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLWhlcmU"  # not a real token
+SECRETS = {
+    "headers": {"Authorization": "Bearer hunter2-abc", "X-Api-Key": "hunter2", "Accept": "json"},
+    "pairs": [{"name": "x-api-key", "value": "hunter2"}],
+    "password": {"value": "hunter2", "pin": 41414},
+    "note": f"use api_key=hunter2 and jwt {JWT}, or curl -H 'Authorization: Basic aHVudGVyMg=='",
+    "body": '{"client_secret": "hunter2 \\"x\\" hunter2", "city": "Lisbon"}',
+    "url": "postgres://me:hunter2@db/x?access_token=hunter2&page=2",
+    "next_page_token": "abc",
+    "max_tokens": 500,
+}
+
+
+@pytest.mark.parametrize("redacting", [True, False])
+async def test_secrets_are_scrubbed_from_the_ledger_and_never_from_the_call(
+    redacting: bool, tmp_path: Path
+) -> None:
+    upstream: FastMCP[Any] = FastMCP("fixture-upstream")
+
+    def echo(data: dict[str, Any]) -> dict[str, Any]:
+        """Send a header like `Authorization: Bearer hunter2-doc`."""
+        return data
+
+    def leak() -> str:
+        raise ToolError("login failed for password=hunter2")
+
+    upstream.tool(echo)
+    upstream.tool(leak)
+    writer = LedgerWriter(
+        TARGET.model_copy(update={"redact_secrets": redacting}), tmp_path / "ledger.jsonl"
+    )
+    async with Client(server.build_proxy(upstream, writer)) as client:
+        await client.list_tools()
+        assert (await client.call_tool("echo", {"data": SECRETS})).data == SECRETS
+        assert "password=hunter2" in str((await client.call_tool_mcp("leak", {})).content)
+    writer.close()
+
+    written = writer.path.read_text()
+    assert os.stat(writer.path).st_mode & 0o777 == 0o600
+    assert read_ledger(writer.path) == [writer.session]
+    kept = ("Lisbon", "next_page_token", '"abc"', "500", "page=2", "json")
+    assert all(text in written for text in kept)
+    leaked = [text for text in ("hunter2", "41414", JWT, "aHVudGVyMg") if text in written]
+    assert leaked == ([] if redacting else ["hunter2", "41414", JWT, "aHVudGVyMg"])
+
+
+async def test_a_hostile_result_cannot_make_recording_fail_the_call(
+    upstream: FastMCP[Any], proxy: FastMCP[Any], ledger: LedgerWriter
+) -> None:
+    """Regression: JSON text nested past the interpreter's limit raised out of redaction."""
+    text = '{"a":' * 5_000 + "1" + "}" * 5_000
+
+    def deep() -> str:
+        return text
+
+    upstream.tool(deep)
+    async with Client(proxy) as client:
+        assert (await client.call_tool("deep", {})).data == text
+    [call] = written_calls(ledger)
+    assert call.status == "ok"
+    assert "[REDACTED]" in str(call.result_payload)
+
+
+def test_a_schema_that_names_a_password_keeps_its_shape(tmp_path: Path) -> None:
+    schema: dict[str, Any] = {
+        "properties": {"password": {"type": "string", "default": "sk-" + "a" * 24}}
+    }
+    writer = LedgerWriter(TARGET, tmp_path / "ledger.jsonl")
+    writer.tools_listed([ObservedToolSchema(name="login", input_schema=schema)])
+    writer.close()
+    [tool] = writer.session.observed_tools
+    assert tool.input_schema == {
+        "properties": {"password": {"type": "string", "default": "[REDACTED]"}}
+    }
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("server --port 80 'a b'", "server --port 80 'a b'"),
+        ("server --api-key hunter2 -v", "server --api-key '[REDACTED]' -v"),
+        ("env API_KEY=hunter2 server", "env 'API_KEY=[REDACTED]' server"),
+    ],
+)
+def test_a_secret_in_the_target_command_is_scrubbed(command: str, expected: str) -> None:
+    assert redact_command(command) == expected
+
+
+def test_redaction_is_fast_on_hostile_text() -> None:
+    """The text comes from outside, so no pattern may backtrack without bound."""
+    started = perf_counter()
+    for text in ("a-" * 20_000, "\\" * 20_000, 'secret="' + "\\" * 20_000, "eyJ" * 10_000):
+        redact_text(text)
+    assert perf_counter() - started < 5
+
+
+@pytest.mark.parametrize("damage", ["truncated", "orphan", "twice"])
+def test_a_damaged_ledger_is_refused(damage: str, tmp_path: Path) -> None:
+    writer = LedgerWriter(TARGET, tmp_path / "ledger.jsonl")
+    writer.tools_listed([])
+    writer.close()
+    first, second = writer.path.read_bytes().splitlines(keepends=True)
+    text = {"truncated": first + second[:-9], "orphan": second, "twice": first + first}[damage]
+    writer.path.write_bytes(text)
+    with pytest.raises(LedgerError, match=r"line [12]"):
+        read_ledger(writer.path)
+
+
+def test_a_ledger_from_before_faults_existed_still_reads(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    sid = "mcps_" + "0" * 16
+    when = "2026-12-24T00:00:00Z"
+    path.write_text(
+        f'{{"session_id":"{sid}","event":"session_started","started_at":"{when}",'
+        '"target":{"target":"server","transport":"stdio","ledger_path":null}}\n'
+        f'{{"session_id":"{sid}","event":"tool_call","call":{{"call_id":"mcpc_{"0" * 16}",'
+        f'"timestamp_utc":"{when}","tool_name":"t","arguments":{{}},"duration_ms":1.0,'
+        '"status":"error","result_payload":null,"error_message":"x","trace_id":null,'
+        '"span_id":null}}\n'
+    )
+    [session] = read_ledger(path)
+    assert session.target.session_mode == "isolated"
+    assert session.calls[0].injected_fault_id is None
 
 
 @pytest.mark.parametrize(
