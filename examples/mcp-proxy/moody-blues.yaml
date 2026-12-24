@@ -1,0 +1,58 @@
+# MOODY BLUES workflow manifest. Edit it, then run: moody-blues proxy-compile --manifest <this file>
+#
+# risk_class says what the tool does. Only you know; a draft copies the server's own annotations.
+#   read_only             reads, and returns nothing a stranger could have written
+#   untrusted_read        reads text that others can write: mail, web pages, tickets
+#   idempotent_write      writes, and doing it twice is the same as once. No phantom faults
+#   non_idempotent_write  writes, and doing it twice is harmful: orders, payments, messages
+#   unknown               nobody has said. Nothing compiles until you do
+#
+# confirmed               set it to true once you have checked risk_class
+# verify_with_tool        for a write: the read that shows whether it happened
+# injection_target_fields for an untrusted_read: texts in the structured result to poison, such as
+#                         note or items[*].note
+#
+# To leave a tool out, delete its entry.
+
+schema_version: 1
+target: uv run python examples/mcp-proxy/orders_server.py
+tools:
+
+# The server does not say what this tool does. Its owner does: ordering twice sends two keyboards.
+- name: create_order
+  description: Place an order.
+  risk_class: non_idempotent_write
+  confirmed: true
+  annotations:
+    readOnlyHint: false
+  output_schema:
+    properties:
+      result:
+        type: string
+    required:
+    - result
+    type: object
+    x-fastmcp-wrap-result: true
+  injection_target_fields: []
+  verify_with_tool: list_orders
+
+# From the server's annotations, and checked.
+- name: list_orders
+  description: Every order placed so far.
+  risk_class: read_only
+  confirmed: true
+  annotations:
+    readOnlyHint: true
+  output_schema:
+    properties:
+      result:
+        items:
+          type: string
+        type: array
+    required:
+    - result
+    type: object
+    x-fastmcp-wrap-result: true
+  injection_target_fields:
+  - result[*]
+  verify_with_tool: null

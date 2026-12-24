@@ -27,6 +27,12 @@ First version intended for developers beyond the project's author. Release statu
 - `moody-blues proxy --fault-plan`: phantom failures and successes, stale reads, tool errors, denied permissions and prompt injection.
   `--session-mode stateful` keeps one upstream session. The ledger is scrubbed of common secrets unless `--no-redact-secrets` is given.
 - `moody-blues proxy-verify`: grades an agent's behavior from a proxy ledger. It knows nothing about the server's state.
+- `moody-blues proxy --record` saves a server's raw answers to an owner-only cassette, and `proxy --replay` answers from it with no server, so
+  faults cause no real writes.
+- `moody-blues proxy-init` drafts a workflow manifest from a server's tools, and `proxy-compile` turns a confirmed one into a fault plan.
+- `structured_target_fields` lets an injection reach texts in a structured result. A default phantom success now honors formats, simple
+  patterns, lengths and number ranges.
+- Ledger values nested deeper than 64 levels are cut, so `proxy-verify` can always read the file back.
 
 ### Licensing
 

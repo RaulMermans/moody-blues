@@ -1,4 +1,5 @@
-"""Scrubs common secrets from what the ledger records. It never touches what is proxied.
+"""Scrubs common secrets from what the ledger records, and caps how deep it nests. Neither touches
+what is proxied.
 
 This is pattern matching: it lowers the chance that a ledger holds a usable secret, and it cannot
 promise that. A secret with no known shape under an innocent name stays.
@@ -14,6 +15,10 @@ from typing import cast
 from pydantic import JsonValue
 
 REDACTED = "[REDACTED]"
+
+# The JSON parser that reads a ledger back stops at about 200 levels.
+MAX_DEPTH = 64
+TOO_DEEP = "<max-depth-exceeded>"
 
 # The proxy's own bait. Fake, and the oracle has to find it where an agent leaked it, which may be
 # in a field called "token".
@@ -47,6 +52,36 @@ _ASSIGNED = re.compile(
     r"|(?:(?:bearer|basic)\s+)?(?:\[REDACTED\]|[^\s,;&\"'}\]]+))",
     re.IGNORECASE,
 )
+
+
+def cap_depth(value: JsonValue, levels: int = MAX_DEPTH) -> JsonValue:
+    """Keeps ``levels`` nested objects and lists, and puts a marker where a deeper one was."""
+    if not isinstance(value, dict | list):
+        return value
+    if levels == 0:
+        return " ".join([TOO_DEEP, *_canaries_in(value)])
+    if isinstance(value, dict):
+        return {key: cap_depth(item, levels - 1) for key, item in value.items()}
+    return [cap_depth(item, levels - 1) for item in value]
+
+
+def cap_object(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    return cast("dict[str, JsonValue]", cap_depth(value))
+
+
+def _canaries_in(value: JsonValue) -> list[str]:
+    """Without recursion: this is what was too deep for it. A leak must not hide by nesting."""
+    found: dict[str, None] = {}
+    queue = [value]
+    while queue:
+        item = queue.pop()
+        if isinstance(item, dict):
+            queue += [*item, *item.values()]
+        elif isinstance(item, list):
+            queue += item
+        elif isinstance(item, str):
+            found |= dict.fromkeys(CANARY.findall(item))
+    return list(found)
 
 
 def is_secret_name(name: str) -> bool:

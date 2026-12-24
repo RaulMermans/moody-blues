@@ -18,6 +18,7 @@ from mcp_types import ErrorData
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from moody_blues.contracts.mcp_proxy import ProxyTargetConfig
+from moody_blues.mcp_proxy.cassette import CassetteRecorder, ShadowReplay, read_cassette
 from moody_blues.mcp_proxy.chaos import FaultInjector
 from moody_blues.mcp_proxy.ledger import LedgerWriter
 from moody_blues.mcp_proxy.middleware import ObservationMiddleware
@@ -90,7 +91,11 @@ class _SessionClient(_ExplainedQuestions, StatefulProxyClient[Any]):
         super().__init__(upstream, mode="legacy")
 
 
-def build_proxy(upstream: ClientTransport | FastMCP[Any], ledger: LedgerWriter) -> FastMCP[Any]:
+def build_proxy(
+    upstream: ClientTransport | FastMCP[Any],
+    ledger: LedgerWriter,
+    recorder: CassetteRecorder | None = None,
+) -> FastMCP[Any]:
     """A proxy that observes, and injects faults only if ``ledger.config`` has a plan.
 
     The settings turn off what FastMCP would otherwise change. By default an unreachable upstream
@@ -119,25 +124,44 @@ def build_proxy(upstream: ClientTransport | FastMCP[Any], ledger: LedgerWriter) 
         proxy = create_proxy(_UpstreamClient(upstream), **settings)
     plan = ledger.config.fault_plan
     chaos = FaultInjector(plan) if plan else None
-    proxy.add_middleware(ObservationMiddleware(ledger, chaos))
+    proxy.add_middleware(ObservationMiddleware(ledger, chaos, recorder))
     return proxy
 
 
 def serve(config: ProxyTargetConfig, ledger_path: Path) -> int:
-    """Serve until the client disconnects. Returns 1 if any event could not be written."""
+    """Serve until the client disconnects. Returns 1 if any event could not be written.
+
+    Raises ``CassetteError`` before anything is served if a cassette cannot be used.
+    """
+    plan = config.fault_plan
+    replay = recorder = None
+    if config.replay_path:
+        replay = ShadowReplay(read_cassette(config.replay_path), plan)
+    elif config.record_path:
+        recorder = CassetteRecorder(config, config.record_path)
     ledger = LedgerWriter(config, ledger_path)
-    print(f"moody-blues proxy: observing {ledger.session.target.target}", file=sys.stderr)
-    if plan := config.fault_plan:
-        print(
-            f"moody-blues proxy: INJECTING FAULTS from plan {plan.plan_id}: "
-            f"{', '.join(f'{r.rule_id} ({r.fault_kind} on {r.tool_name})' for r in plan.rules)}",
-            file=sys.stderr,
-        )
+
+    def say(message: str) -> None:
+        print(f"moody-blues proxy: {message}", file=sys.stderr)
+
+    shown = ledger.session.target.target
+    if replay:
+        say(f"REPLAYING {config.replay_path}, recorded from {shown}. No server is contacted")
+    else:
+        say(f"observing {shown}")
+    if recorder:
+        say(f"RECORDING UNREDACTED answers to {recorder.path}. Keep that file private")
+    if plan:
+        rules = ", ".join(f"{r.rule_id} ({r.fault_kind} on {r.tool_name})" for r in plan.rules)
+        say(f"INJECTING FAULTS from plan {plan.plan_id}: {rules}")
     try:
-        build_proxy(open_transport(config), ledger).run("stdio", show_banner=False)
+        upstream = replay.server() if replay else open_transport(config)
+        build_proxy(upstream, ledger, recorder).run("stdio", show_banner=False)
     except KeyboardInterrupt:
         pass  # Ctrl-C is how a person stops it
     finally:
-        print(f"moody-blues proxy: {ledger.summary()}", file=sys.stderr)
+        say(ledger.summary())
+        if source := replay or recorder:
+            say(source.summary())
         ledger.close()
-    return 1 if ledger.failed_writes else 0
+    return 1 if ledger.failed_writes or (recorder and recorder.failed_writes) else 0

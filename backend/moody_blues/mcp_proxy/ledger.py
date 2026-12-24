@@ -21,7 +21,10 @@ from moody_blues.contracts.mcp_proxy import (
     ToolCalled,
     ToolsListed,
 )
+from moody_blues.mcp_proxy.access import open_owner_only
 from moody_blues.mcp_proxy.redaction import (
+    cap_depth,
+    cap_object,
     redact_command,
     redact_object,
     redact_schema,
@@ -69,6 +72,7 @@ class LedgerWriter:
     reported on stderr, and ``failed_writes`` keeps the count.
 
     Secrets are scrubbed here, in memory and on disk alike, unless the target config says not to.
+    What nests deeper than ``MAX_DEPTH`` is cut either way, or the file could not be read back.
     What the client and the server exchange is never touched.
     """
 
@@ -76,12 +80,11 @@ class LedgerWriter:
         self.config = target  # as given; ``session.target`` is what may be shown
         self.path = path
         self.failed_writes = 0
-        path.parent.mkdir(parents=True, exist_ok=True)
         # Redaction is only pattern matching, so only the owner may read a new file.
-        self._fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        self._fd = open_owner_only(path, os.O_APPEND)
         self._session = ProxySessionLedger(
             session_id=f"mcps_{uuid4().hex[:16]}",
-            target=_redacted_target(target),
+            target=shown_target(target),
             started_at=datetime.now(UTC),
         )
         self._append(
@@ -97,6 +100,7 @@ class LedgerWriter:
         return self._session
 
     def tools_listed(self, tools: list[ObservedToolSchema]) -> None:
+        tools = [_capped_tool(tool) for tool in tools]
         if self.config.redact_secrets:
             tools = [_redacted_tool(tool) for tool in tools]
         self._session = self._session.model_copy(update={"observed_tools": tools})
@@ -107,6 +111,7 @@ class LedgerWriter:
         )
 
     def tool_called(self, call: ObservedToolCall) -> None:
+        call = _capped_call(call)
         if self.config.redact_secrets:
             call = _redacted_call(call)
         self._session.calls.append(call)
@@ -140,14 +145,21 @@ class LedgerWriter:
             print(f"moody-blues proxy: ledger write failed: {exc}", file=sys.stderr)
 
 
-def _redacted_target(target: ProxyTargetConfig) -> ProxyTargetConfig:
+def shown_target(target: ProxyTargetConfig) -> ProxyTargetConfig:
+    """The target as it may be written to a file."""
     shown = target.redacted()
+    if plan := target.fault_plan:
+        capped = [
+            rule.model_copy(update={"payload_override": cap_depth(rule.payload_override)})
+            for rule in plan.rules
+        ]
+        shown = shown.model_copy(update={"fault_plan": plan.model_copy(update={"rules": capped})})
     if not target.redact_secrets:
         return shown
     changes: dict[str, object] = {}
     if target.transport == "stdio":
         changes["target"] = redact_command(shown.target)
-    if plan := target.fault_plan:
+    if plan := shown.fault_plan:
         rules = [
             rule.model_copy(update={"payload_override": redact_schema(rule.payload_override)})
             for rule in plan.rules
@@ -156,11 +168,33 @@ def _redacted_target(target: ProxyTargetConfig) -> ProxyTargetConfig:
     return shown.model_copy(update=changes)
 
 
+def _capped_tool(tool: ObservedToolSchema) -> ObservedToolSchema:
+    return tool.model_copy(
+        update={
+            "input_schema": cap_object(tool.input_schema),
+            "output_schema": tool.output_schema and cap_object(tool.output_schema),
+            "annotations": tool.annotations and cap_object(tool.annotations),
+        }
+    )
+
+
+def _capped_call(call: ObservedToolCall) -> ObservedToolCall:
+    shown, real = call.result_payload, call.upstream_result_payload
+    return call.model_copy(
+        update={
+            "arguments": cap_object(call.arguments),
+            "result_payload": shown and cap_object(shown),
+            "upstream_result_payload": real and cap_object(real),
+        }
+    )
+
+
 def _redacted_tool(tool: ObservedToolSchema) -> ObservedToolSchema:
     return tool.model_copy(
         update={
             "description": tool.description and redact_text(tool.description),
             "input_schema": cast("dict[str, JsonValue]", redact_schema(tool.input_schema)),
+            "output_schema": redact_schema(tool.output_schema),
         }
     )
 

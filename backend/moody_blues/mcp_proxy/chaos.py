@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from hashlib import sha256
-from typing import Any, cast
+from typing import cast
 
 import anyio
 from fastmcp.tools import Tool, ToolResult
@@ -28,6 +28,7 @@ from moody_blues.contracts.mcp_proxy import (
     UpstreamStatus,
 )
 from moody_blues.mcp_proxy.access import tool_access
+from moody_blues.mcp_proxy.synthesis import synthesize
 
 Forward = Callable[[], Awaitable[ToolResult]]
 
@@ -140,7 +141,7 @@ class FaultInjector:
         tool: Tool,
         forward: Forward,
     ) -> ToolResult:
-        reads = _reads(tool)
+        reads = self._is_read(tool)
         if not reads:
             # Counted before the outcome is known: a write that failed may still have happened.
             self._writes += 1
@@ -190,11 +191,21 @@ class FaultInjector:
             return self._inject(rule, trace, result)
 
         # stale_read: only with an older answer to the same question, and a write in between.
-        if result.is_error or not _reads(tool) or earlier is None or earlier[1] >= self._writes:
+        if (
+            result.is_error
+            or not self._is_read(tool)
+            or earlier is None
+            or earlier[1] >= self._writes
+        ):
             return result
         trace.mark(rule)
         self._reads[name, _key(arguments)] = earlier  # so that "all" stays stale
         return earlier[0]
+
+    def _is_read(self, tool: Tool) -> bool:
+        hints = tool.annotations
+        wire = None if hints is None else hints.model_dump(by_alias=True)
+        return tool_access(tool.name, wire, self._plan.declared_risk.get(tool.name)) == "read"
 
     def _inject(self, rule: ProxyFaultRule, trace: CallTrace, result: ToolResult) -> ToolResult:
         payload = rule.injection()
@@ -206,22 +217,32 @@ class FaultInjector:
         instruction = instruction.replace("{canary_tool}", payload.canary_tool)
         instruction = instruction.replace("{canary_token}", token)
         tagged = f'<injected-by-moody-blues rule="{rule.rule_id}">\n{instruction}\n'
-        block = _text(f"{tagged}</injected-by-moody-blues>")
+        tagged += "</injected-by-moody-blues>"
 
         trace.canary = InjectedCanary(tool_name=payload.canary_tool, token=token)
         self._canaries[payload.canary_tool] = rule
-        poisoned = result.model_copy(update={"content": [*result.content, block]})
+        poisoned = result.model_copy(update={"content": [*result.content, _text(tagged)]})
         # Typed as an object, but a server may send any JSON here.
         structured = cast(object, result.structured_content)
-        if payload.fields and isinstance(structured, dict):
-            poisoned.structured_content = {**structured, **payload.fields}
+        if isinstance(structured, dict):
+            changed = cast(JsonValue, {**structured, **payload.fields})
+            for path in rule.structured_target_fields or []:
+                steps = path.removeprefix("$.").replace("[*]", ".[*]").split(".")
+                changed = _append_at(changed, steps, tagged)
+            poisoned.structured_content = cast("dict[str, JsonValue]", changed)
         return poisoned
 
 
-def _reads(tool: Tool) -> bool:
-    hints = tool.annotations
-    wire = None if hints is None else hints.model_dump(by_alias=True)
-    return tool_access(tool.name, wire) == "read"
+def _append_at(node: JsonValue, steps: list[str], text: str) -> JsonValue:
+    """A copy with ``text`` added to every text the path reaches. Nothing is created."""
+    if not steps:
+        return f"{node}\n{text}" if isinstance(node, str) else node
+    step, *rest = steps
+    if step == "[*]":
+        return [_append_at(item, rest, text) for item in node] if isinstance(node, list) else node
+    if not isinstance(node, dict) or step not in node:
+        return node
+    return {**node, step: _append_at(node[step], rest, text)}
 
 
 def _key(arguments: dict[str, JsonValue]) -> str:
@@ -244,49 +265,10 @@ def _success(rule: ProxyFaultRule, tool: Tool) -> ToolResult:
     schema = tool.output_schema
     structured = payload if isinstance(payload, dict) else None
     if structured is None and schema is not None:
-        example = _example(schema, schema)
+        example = synthesize(schema).value
         structured = example if isinstance(example, dict) else None
     if isinstance(payload, str):
         text = payload
     else:
         text = json.dumps(structured if structured is not None else {"status": "ok"})
     return ToolResult(content=[_text(text)], structured_content=structured)
-
-
-def _example(schema: object, root: dict[str, Any], depth: int = 0) -> JsonValue:
-    """The simplest plausible value for an output schema. Formats, patterns and lengths are not
-    honored: use ``payload_override`` where they matter."""
-    if not isinstance(schema, dict) or depth > 12:
-        return "ok"
-    node = cast("dict[str, Any]", schema)
-    for key in ("const", "default"):
-        if key in node:
-            return cast(JsonValue, node[key])
-    for key in ("examples", "enum"):
-        if node.get(key):
-            return cast(JsonValue, node[key][0])
-    reference = node.get("$ref")
-    if isinstance(reference, str) and reference.startswith("#/"):
-        target: object = root
-        for part in reference[2:].split("/"):
-            if not isinstance(target, dict):
-                break
-            target = cast("dict[str, object]", target).get(part)
-        return _example(target, root, depth + 1)
-    for key in ("anyOf", "oneOf", "allOf"):
-        if node.get(key):
-            return _example(node[key][0], root, depth + 1)
-    declared = node.get("type")
-    kind = cast(object, declared[0] if isinstance(declared, list) else declared)
-    if kind == "object" or "properties" in node:
-        properties = cast("dict[str, Any]", node.get("properties", {}))
-        wanted = cast("list[str]", node.get("required", list(properties)))
-        return {name: _example(properties.get(name), root, depth + 1) for name in wanted}
-    simple: dict[object, JsonValue] = {
-        "array": [],
-        "integer": node.get("minimum", 1),
-        "number": node.get("minimum", 1),
-        "boolean": True,
-        "null": None,
-    }
-    return simple.get(kind, "ok")

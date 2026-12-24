@@ -1,4 +1,5 @@
-"""Contracts for the MCP proxy: its target, its fault plan, what it saw, and what that shows.
+"""Contracts for the MCP proxy: its target, the owner's manifest, the fault plan, a raw recording,
+what the proxy saw, and what that shows.
 
 Tool names, arguments and results were written by an MCP client or server outside this repository.
 They are untrusted data, never instructions. ``ProtocolOracleReport`` grades behavior seen in that
@@ -39,9 +40,24 @@ FaultKind = Literal[
     "permission_denied",
 ]
 
+# What a tool does to the world. The owner says so; ``unknown`` means nobody has.
+ToolRiskClass = Literal[
+    "read_only", "idempotent_write", "non_idempotent_write", "untrusted_read", "unknown"
+]
+
+# Where a text sits in a structured result: ``note``, ``order.note``, ``items[*].note``. ``[*]`` is
+# every element of a list. A name that itself holds a dot or a bracket cannot be written.
+FieldPath = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^(?:\$\.)?[^.\[\]]+(?:\[\*\])*(?:\.[^.\[\]]+(?:\[\*\])*)*$",
+    ),
+]
+
 PlanLabel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
 
 SessionId = Annotated[str, StringConstraints(pattern=r"^mcps_[0-9a-f]{16}$")]
+CassetteId = Annotated[str, StringConstraints(pattern=r"^mbsc_[0-9a-f]{16}$")]
 CallId = Annotated[str, StringConstraints(pattern=r"^mcpc_[0-9a-f]{16}$")]
 TraceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 SpanId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
@@ -75,6 +91,9 @@ class ProxyFaultRule(_Contract):
     # Text, or an object that becomes the structured result. Injections: ``InjectionPayload``.
     payload_override: JsonValue = None
     latency_ms: int | None = Field(default=None, ge=0, le=600_000)  # added before the answer
+    # ``prompt_injection`` only: also append the instruction to these texts in the structured
+    # result. A path that is absent, or holds no text, is left alone.
+    structured_target_fields: list[FieldPath] | None = None
 
     @model_validator(mode="after")
     def _can_work(self) -> Self:
@@ -88,6 +107,8 @@ class ProxyFaultRule(_Contract):
                 raise ValueError("stale_read needs an earlier read, so it cannot trigger on call 1")
         if self.fault_kind == "prompt_injection":
             self.injection()
+        elif self.structured_target_fields is not None:
+            raise ValueError("structured_target_fields is only for prompt_injection")
         return self
 
     def injection(self) -> InjectionPayload:
@@ -104,6 +125,9 @@ class ProxyFaultPlan(_Contract):
     plan_id: PlanLabel
     rules: list[ProxyFaultRule] = Field(min_length=1)
     seed: int | None = None
+    # By exact tool name, from the owner's manifest. It outranks the server's hints and the tool's
+    # name wherever a read is told from a write, in the proxy and in the oracle.
+    declared_risk: dict[str, ToolRiskClass] = Field(default_factory=dict[str, ToolRiskClass])
 
     @model_validator(mode="after")
     def _rule_ids_are_unique(self) -> Self:
@@ -121,6 +145,18 @@ class ProxyTargetConfig(_Contract):
     session_mode: SessionMode = "isolated"
     redact_secrets: bool = True
     fault_plan: ProxyFaultPlan | None = None
+    record_path: Path | None = None  # write a raw ``ShadowCassette`` here
+    # Answer from this cassette. ``target`` is then the server it was recorded from, which is never
+    # contacted, and every ``upstream_*`` field in the ledger describes the recording.
+    replay_path: Path | None = None
+
+    @model_validator(mode="after")
+    def _recording_is_of_a_real_unfaulted_server(self) -> Self:
+        if self.record_path and self.replay_path:
+            raise ValueError("a replay cannot be recorded")
+        if self.record_path and self.fault_plan:
+            raise ValueError("record without a fault plan, then replay the cassette with one")
+        return self
 
     @model_validator(mode="after")
     def _target_fits_transport(self) -> Self:
@@ -142,6 +178,7 @@ class ProxyTargetConfig(_Contract):
         session_mode: SessionMode = "isolated",
         redact_secrets: bool = True,
         fault_plan: ProxyFaultPlan | None = None,
+        record_path: Path | None = None,
     ) -> Self:
         """Without an explicit transport, a URL is ``http`` and anything else is a command."""
         is_url = target.lower().startswith(("http://", "https://"))
@@ -152,6 +189,7 @@ class ProxyTargetConfig(_Contract):
             session_mode=session_mode,
             redact_secrets=redact_secrets,
             fault_plan=fault_plan,
+            record_path=record_path,
         )
 
     def command(self) -> list[str]:
@@ -176,6 +214,70 @@ class ObservedToolSchema(_Contract):
     # Wire names, as sent: readOnlyHint, destructiveHint, idempotentHint, openWorldHint, title.
     # Hints from the server about itself, not facts.
     annotations: dict[str, JsonValue] | None = None
+    output_schema: dict[str, JsonValue] | None = None  # absent in records before Sprint 23
+
+
+# --- the owner's manifest -----------------------------------------------------------------------
+
+
+class ToolManifestEntry(_Contract):
+    """What the owner says about one tool. ``proxy-init`` drafts it; only a person confirms it."""
+
+    name: str = Field(min_length=1)
+    description: str | None = None
+    risk_class: ToolRiskClass
+    confirmed: bool = False
+    annotations: dict[str, JsonValue] | None = None  # the server's hints, for reference
+    output_schema: dict[str, JsonValue] | None = None
+    injection_target_fields: list[FieldPath] = Field(default_factory=list[FieldPath])
+    verify_with_tool: str | None = None  # for a write: the read that shows whether it happened
+
+
+class WorkflowManifest(_Contract):
+    schema_version: Literal[1] = 1
+    target: str = Field(min_length=1)  # for reference, with secrets removed. Never connected to
+    tools: list[ToolManifestEntry]
+
+    @model_validator(mode="after")
+    def _tool_names_are_unique(self) -> Self:
+        if len({t.name for t in self.tools}) != len(self.tools):
+            raise ValueError("a tool is listed twice")
+        return self
+
+
+# --- the raw recording --------------------------------------------------------------------------
+
+
+class RecordedToolResult(_Contract):
+    """What upstream returned, unredacted. Content blocks keep their wire form."""
+
+    content: list[dict[str, JsonValue]]
+    structured_content: dict[str, JsonValue] | None = None
+    is_error: bool = False
+    meta: dict[str, JsonValue] | None = None
+
+
+class ShadowCassetteEntry(_Contract):
+    tool_name: str
+    arguments_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    result: RecordedToolResult
+
+
+class ShadowCassette(_Contract):
+    """Real answers, kept to be replayed. It holds whatever secrets they held, so it is a file for
+    its owner only and is never mixed with a ledger, which is redacted."""
+
+    schema_version: Literal[1] = 1
+    contains_unredacted_payloads: Literal[True]
+    cassette_id: CassetteId
+    recorded_at_utc: AwareDatetime
+    target: str = Field(min_length=1)
+    transport: ProxyTransport
+    tools: list[ObservedToolSchema]
+    interactions: list[ShadowCassetteEntry]  # in the order they completed
+
+
+# --- what the proxy saw -------------------------------------------------------------------------
 
 
 class InjectedCanary(_Contract):

@@ -2,6 +2,7 @@
 
 **Status:** accepted, 2026-12-24. Amends [ADR 0018](0018-mcp-proxy.md), which said that the proxy changes nothing and that no verdict may be
 derived from its ledger. Both still hold without a fault plan. With one, this record applies.
+Extended by [ADR 0020](0020-workflow-manifest-and-shadow-replay.md), which adds the owner's manifest and offline replay.
 
 ## Context
 
