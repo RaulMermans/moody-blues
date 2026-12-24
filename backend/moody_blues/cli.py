@@ -29,6 +29,8 @@ Commands:
   proxy-init              Draft a workflow manifest from a server's tools (free).
   proxy-compile           Compile a confirmed manifest to a fault plan (free).
   proxy-verify            Grade an agent's behavior from a proxy ledger (free).
+  proxy-export            Bundle a redacted ledger with its verdict (free).
+  proxy-push              Send a bundle to a control plane over HTTP; --dry-run sends nothing.
 """
 
 from __future__ import annotations

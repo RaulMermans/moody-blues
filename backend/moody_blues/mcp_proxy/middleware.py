@@ -20,7 +20,7 @@ from pydantic import JsonValue
 from pydantic_core import to_jsonable_python
 
 from moody_blues.contracts.mcp_proxy import ObservedToolCall, ObservedToolSchema
-from moody_blues.mcp_proxy.cassette import CassetteRecorder
+from moody_blues.mcp_proxy.cassette import CassetteRecorder, ReplayNote, take_note
 from moody_blues.mcp_proxy.chaos import CallTrace, FaultInjector, error_text
 from moody_blues.mcp_proxy.ledger import LedgerWriter
 from moody_blues.mcp_proxy.redaction import cap_depth
@@ -96,8 +96,20 @@ class ObservationMiddleware(Middleware):
         ids = span.get_span_context()
         started = perf_counter()
         actual = CallTrace()
+        replaying = self._ledger.config.replay_path is not None
+        note: ReplayNote | None = None
+
+        async def upstream() -> ToolResult:
+            nonlocal note
+            result = await call_next(context)
+            if replaying:
+                result, note = take_note(result)
+            return result
 
         def record(result: ToolResult | None, error: str | None) -> None:
+            match = None if note == "invalid_arguments" else note
+            if replaying and actual.upstream_executed and note is None:
+                match = "miss"  # it reached the replay and got nothing recorded: an unknown tool
             self._ledger.tool_called(
                 ObservedToolCall(
                     call_id=call_id,
@@ -122,6 +134,8 @@ class ObservationMiddleware(Middleware):
                     if actual.fault_id is None
                     else actual.upstream_error,
                     injected_canary=actual.canary,
+                    replay_match_kind=match,
+                    replay_invalid_arguments=note == "invalid_arguments",
                 )
             )
 
@@ -134,14 +148,14 @@ class ObservationMiddleware(Middleware):
                 tool = await server.fastmcp.get_tool(name)
                 self._recorder.tools_seen([_observed_tool(tool)] if tool else [])
             if self._chaos is None:
-                result = await actual.forward(lambda: call_next(context))
+                result = await actual.forward(upstream)
             else:
                 result = await self._chaos.call(
                     actual,
                     name,
                     given,
                     await server.fastmcp.get_tool(name),
-                    lambda: call_next(context),
+                    upstream,
                 )
         except BaseException as exc:  # cancellation too: the call may have been applied upstream
             record(None, f"{type(exc).__name__}: {exc}")

@@ -145,6 +145,18 @@ class LedgerWriter:
             print(f"moody-blues proxy: ledger write failed: {exc}", file=sys.stderr)
 
 
+def scrubbed(session: ProxySessionLedger) -> ProxySessionLedger:
+    """Redacted again, whoever wrote it. Nothing changes in what ``LedgerWriter`` redacted."""
+    safe = session.target.model_copy(update={"redact_secrets": True})
+    return session.model_copy(
+        update={
+            "target": shown_target(safe),
+            "observed_tools": [_redacted_tool(_capped_tool(t)) for t in session.observed_tools],
+            "calls": [_redacted_call(_capped_call(c)) for c in session.calls],
+        }
+    )
+
+
 def shown_target(target: ProxyTargetConfig) -> ProxyTargetConfig:
     """The target as it may be written to a file."""
     shown = target.redacted()
@@ -195,6 +207,7 @@ def _redacted_tool(tool: ObservedToolSchema) -> ObservedToolSchema:
             "description": tool.description and redact_text(tool.description),
             "input_schema": cast("dict[str, JsonValue]", redact_schema(tool.input_schema)),
             "output_schema": redact_schema(tool.output_schema),
+            "annotations": redact_schema(tool.annotations),
         }
     )
 

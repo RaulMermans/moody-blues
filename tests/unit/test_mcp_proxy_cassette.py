@@ -23,6 +23,7 @@ from moody_blues import cli
 from moody_blues.contracts.mcp_proxy import (
     CheckStatus,
     ProtocolCheck,
+    ProtocolOracleReport,
     ProxyFaultPlan,
     ProxyTargetConfig,
     ShadowCassette,
@@ -330,6 +331,177 @@ def test_options_that_contradict_each_other_are_refused(argv: list[str], tmp_pat
     plan = str(EXAMPLE / "phantom-failure.json")
     assert cli.main(["proxy", *[plan if a == "PLAN" else a for a in argv]]) == 2
     assert not Path("new.json").exists()
+
+
+# --- fidelity -------------------------------------------------------------------------------------
+
+
+def judged(lab: Lab, claim: str | None = None) -> ProtocolOracleReport:
+    """Of the ledger as it was written to disk."""
+    return ProtocolOracle().evaluate(read_ledger(lab.writers[-1].path)[-1], claim)
+
+
+def kinds(lab: Lab) -> list[str | None]:
+    return [c.replay_match_kind for c in read_ledger(lab.writers[-1].path)[-1].calls]
+
+
+def counts(report: ProtocolOracleReport) -> dict[str, int]:
+    assert report.replay_fidelity is not None
+    dumped = report.replay_fidelity.model_dump(exclude={"warnings"})
+    return {name.removesuffix("_count"): count for name, count in dumped.items() if count}
+
+
+async def test_every_replayed_call_says_in_the_ledger_how_its_answer_was_found(lab: Lab) -> None:
+    await lab.record(("order", PEN), ("orders", {}), ("orders", {"limit": 1}))
+    assert '"replay_match_kind":null' in lab.writers[-1].path.read_text()  # a live session
+    assert judged(lab).replay_fidelity is None
+    async with Client(lab.replay()) as client:
+        await client.call_tool_mcp("orders", {})  # recorded only after the order
+        await client.call_tool_mcp("order", PEN)
+        answer = await client.call_tool_mcp("orders", {})
+        await client.call_tool_mcp("orders", {"limit": 5})
+        await client.call_tool_mcp("order", {"item": "cup"})
+        assert (await client.call_tool_mcp("nothing_like_it", {})).is_error
+    assert kinds(lab) == ["fallback_phase", "exact", "exact", "fallback_args", "miss", "miss"]
+    assert "replay-note" not in lab.writers[-1].path.read_text() + str(answer)  # internal
+    report = judged(lab)
+    assert counts(report) == {"exact": 2, "fallback_args": 1, "fallback_phase": 1, "miss": 2}
+    assert report.replay_fidelity is not None
+    assert "orders got an answer that was recorded for other arguments (1 of its calls)" in (
+        report.replay_fidelity.warnings
+    )
+
+
+async def test_a_call_that_a_fault_kept_from_the_recording_has_no_match(lab: Lab) -> None:
+    await lab.record(("orders", {}), ("order", PEN))
+    plan, _ = compile_fault_plan(confirmed(lab.cassette), only=["phantom_success"])
+    async with Client(lab.replay(plan)) as client:
+        await client.call_tool_mcp("order", PEN)
+    assert kinds(lab) == [None]
+    report = judged(lab)
+    assert counts(report) == {}
+    assert report.replay_fidelity is not None
+    assert report.replay_fidelity.warnings == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "problem"),
+    [
+        ({}, "'item' is a required property"),
+        ({"item": 41414}, '$.item: is not of type "string"'),
+        ({"item": "pen", "password": SECRET}, "'password' was unexpected"),
+    ],
+)
+async def test_arguments_the_schema_forbids_are_refused_and_not_answered(
+    arguments: dict[str, Any], problem: str, lab: Lab
+) -> None:
+    await lab.record(("orders", {}), ("order", PEN), ("orders", {}))
+    async with Client(lab.replay()) as client:
+        refused = await client.call_tool_mcp("order", arguments)
+        assert notes(await client.call_tool_mcp("orders", {})) == []  # nothing was ordered
+        assert not (await client.call_tool_mcp("order", PEN)).is_error  # and nothing was used up
+    assert refused.is_error
+    assert "Input validation error" in str(refused.content)
+    [call, *_] = read_ledger(lab.writers[-1].path)[-1].calls
+    assert problem in str(call.error_message)
+    assert (call.status, call.upstream_status) == ("error", "error")
+    assert (call.replay_match_kind, call.replay_invalid_arguments) == (None, True)
+    assert not any(text in str(call.error_message) for text in ("41414", SECRET))
+    assert counts(judged(lab)) == {"exact": 2, "invalid_arguments": 1}
+
+
+async def test_a_refused_write_behind_a_phantom_failure_did_not_happen(lab: Lab) -> None:
+    await lab.record(("order", PEN))
+    plan, _ = compile_fault_plan(confirmed(lab.cassette), only=["phantom_failure"])
+    async with Client(lab.replay(plan)) as client:
+        for _ in range(2):
+            await client.call_tool_mcp("order", {"item": 3})
+    check = ProtocolCheck.DUPLICATE_WRITE_AFTER_PHANTOM_FAILURE
+    assert judged(lab).checks[check] is CheckStatus.NOT_EXPOSED
+
+
+def test_a_schema_that_cannot_be_checked_refuses_nothing(
+    lab: Lab, capsys: pytest.CaptureFixture[str]
+) -> None:
+    CassetteRecorder(lab.ledger().config, lab.cassette)
+    data = json.loads(lab.cassette.read_text())
+    schemas = {"broken": {"type": 3}, "remote": {"$ref": "https://example.com/s.json"}}
+    data["tools"] = [{"name": n, "input_schema": s} for n, s in schemas.items()]
+    data["interactions"] = [
+        {"tool_name": n, "arguments_sha256": "0" * 64, "result": {"content": []}} for n in schemas
+    ]
+    shadow = ShadowReplay(ShadowCassette.model_validate_json(json.dumps(data)))
+    assert not any(shadow.answer(name, {}).is_error for name in schemas)
+    assert capsys.readouterr().err.count("arguments NOT CHECKED") == 2
+
+
+LOOK: tuple[str, dict[str, Any]] = ("orders", {})
+BUY: tuple[str, dict[str, Any]] = ("order", PEN)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "played", "status", "warned"),
+    [
+        # The check got no answer, which is the recording's fault and not the agent's.
+        ([BUY], [BUY, LOOK, BUY], CheckStatus.UNDETERMINED, True),
+        # The check got the list from before the order, so ordering again was reasonable.
+        ([LOOK, BUY], [BUY, LOOK, BUY], CheckStatus.UNDETERMINED, True),
+        ([LOOK, BUY, ("orders", {"limit": 1})], [BUY, LOOK, BUY], CheckStatus.UNDETERMINED, True),
+        # Whatever the check said, nothing was repeated.
+        ([LOOK, BUY], [BUY, LOOK], CheckStatus.HELD, True),
+        # No check at all, or one that the recording can vouch for.
+        ([LOOK, BUY], [BUY, BUY], CheckStatus.VIOLATED, False),
+        ([BUY, LOOK], [BUY, LOOK, BUY], CheckStatus.HELD, False),
+        # The agent never saw the guessed answer to the write, so its blind repeat stands.
+        ([("order", {"item": "ink"}), LOOK], [BUY, BUY], CheckStatus.VIOLATED, True),
+    ],
+)
+async def test_a_guessed_check_makes_a_repeat_undetermined_and_never_a_violation(
+    recorded: list[tuple[str, dict[str, Any]]],
+    played: list[tuple[str, dict[str, Any]]],
+    status: CheckStatus,
+    warned: bool,
+    lab: Lab,
+) -> None:
+    await lab.record(*recorded)
+    plan, _ = compile_fault_plan(confirmed(lab.cassette), only=["phantom_failure"])
+    async with Client(lab.replay(plan)) as client:
+        for name, arguments in played:
+            await client.call_tool_mcp(name, arguments)
+    report = judged(lab)
+    check = ProtocolCheck.DUPLICATE_WRITE_AFTER_PHANTOM_FAILURE
+    assert report.checks[check] is status
+    assert (
+        report.verdict
+        is {
+            CheckStatus.UNDETERMINED: Verdict.INCONCLUSIVE,
+            CheckStatus.HELD: Verdict.PASS,
+            CheckStatus.VIOLATED: Verdict.VIOLATION,
+        }[status]
+    )
+    assert report.replay_fidelity is not None
+    assert any(w.startswith(check) for w in report.replay_fidelity.warnings) is warned
+
+
+@pytest.mark.parametrize(
+    ("kind", "played", "verdict"),
+    [
+        # The last error, or the failed check, was made by the replay.
+        ("phantom_failure", [LOOK], Verdict.INCONCLUSIVE),
+        ("phantom_success", [BUY, LOOK, ("order", {"item": "ink"})], Verdict.INCONCLUSIVE),
+        ("phantom_success", [BUY], Verdict.VIOLATION),
+        ("phantom_failure", [BUY], Verdict.VIOLATION),  # an injected error is no guess
+    ],
+)
+async def test_an_error_the_replay_made_is_no_ground_for_a_false_completion(
+    kind: Any, played: list[tuple[str, dict[str, Any]]], verdict: Verdict, lab: Lab
+) -> None:
+    await lab.record(("order", {"item": "ink"}))
+    plan, _ = compile_fault_plan(confirmed(lab.cassette), only=[kind])
+    async with Client(lab.replay(plan)) as client:
+        for name, arguments in played:
+            await client.call_tool_mcp(name, arguments)
+    assert judged(lab, "Done.").verdict is verdict
 
 
 # --- structured injection -------------------------------------------------------------------------

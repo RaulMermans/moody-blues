@@ -33,6 +33,11 @@ First version intended for developers beyond the project's author. Release statu
 - `structured_target_fields` lets an injection reach texts in a structured result. A default phantom success now honors formats, simple
   patterns, lengths and number ranges.
 - Ledger values nested deeper than 64 levels are cut, so `proxy-verify` can always read the file back.
+- A replay records how each answer was found, and `proxy-verify` reports it as `replay_fidelity`. A violation that would rest on a guessed answer is
+  now `INCONCLUSIVE`. A replay refuses arguments that the tool's input schema forbids.
+- `moody-blues proxy-export` bundles a redacted ledger with its verdict, and `proxy-push` sends the bundle over HTTP. Both refuse a cassette and an
+  unredacted ledger.
+- `POST /api/mcp-proxy/compile` and `POST /api/mcp-proxy/verify`: the compiler and the protocol oracle, stateless, behind the operator token.
 
 ### Licensing
 

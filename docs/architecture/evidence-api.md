@@ -33,6 +33,8 @@ All need `Authorization: Bearer <token>`. With no token configured they answer 4
 | `POST /operator/jobs/{id}/cancel` | Request cancellation |
 | `GET /operator/jobs/{id}/events` | Server-sent events. `Last-Event-ID` resumes after that event |
 
+The same token opens the two [MCP proxy routes](mcp-proxy.md#api).
+
 ## Errors
 
 The shared envelope, `{"error": {category, message, retryable}, "request_id"}`.
