@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from fastmcp import FastMCP
@@ -27,12 +27,21 @@ from moody_blues.contracts.mcp_proxy import (
     ProxyFaultPlan,
     ProxyTargetConfig,
     RecordedToolResult,
+    ReplayMatchKind,
     ShadowCassette,
     ShadowCassetteEntry,
 )
 from moody_blues.mcp_proxy.access import open_owner_only, replace_owner_only, tool_access
 from moody_blues.mcp_proxy.ledger import shown_target
 from moody_blues.mcp_proxy.redaction import MAX_DEPTH, cap_depth
+from moody_blues.mcp_proxy.synthesis import SchemaUnusable, argument_violations
+
+ReplayNote = ReplayMatchKind | Literal["invalid_arguments"]
+
+# Carries the note from the replayed server to the proxy in front of it, inside this process. The
+# middleware takes it off, so neither the client nor the ledger's payload ever holds it.
+_NOTE = "moody-blues/replay-note"
+_MAX_PROBLEMS = 5
 
 
 class CassetteError(ValueError):
@@ -148,6 +157,9 @@ def _recorded(result: ToolResult) -> RecordedToolResult:
 class ShadowReplay:
     """Answers each call from a cassette. The same calls in the same order get the same answers.
 
+    Arguments that the tool's recorded input schema forbids are refused, as a server would.
+    Otherwise a recorded success could be given to a call that no server accepts.
+
     A call gets a recorded answer to the same tool and arguments. If those arguments were never
     recorded, it gets the tool's next unused answer. If there is none, it gets an error.
 
@@ -168,7 +180,8 @@ class ShadowReplay:
         self._writes = [i for i, e in enumerate(self._entries) if e.tool_name not in self._reads]
         self._place = -1  # of the last write that was replayed
         self._used: set[int] = set()
-        self._guessed = self._out_of_step = self._missed = 0
+        self._schemas = {t.name: t.input_schema for t in cassette.tools}
+        self._guessed = self._out_of_step = self._missed = self._refused = 0
 
     def server(self) -> FastMCP[Any]:
         """An in-memory server with the recorded tools. The proxy cannot tell it from a real one."""
@@ -187,9 +200,15 @@ class ShadowReplay:
         return server
 
     def answer(self, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
+        """The answer, with a note on how it was found that ``take_note`` reads."""
+        if problems := self._problems(name, arguments):
+            self._refused += 1
+            shown = "; ".join(problems[:_MAX_PROBLEMS])
+            return _noted(_failure(f"Input validation error: {shown}"), "invalid_arguments")
         key = arguments_key(arguments)
         own = [i for i, e in enumerate(self._entries) if e.tool_name == name]
         fits = [i for i in own if self._entries[i].arguments_sha256 == key]
+        kind: ReplayMatchKind = "exact" if fits else "fallback_args"
         if not fits:
             fits = [i for i in own if i not in self._used]
             if not fits:
@@ -199,32 +218,46 @@ class ShadowReplay:
                     "arguments. Record a session that makes this call"
                 )
                 _warn(message)
-                return ToolResult(content=[TextContent(type="text", text=message)], is_error=True)
+                return _noted(_failure(message), "miss")
             self._guessed += 1
             _warn(f"{name} was never recorded with these arguments; using its next unused answer")
-        position = self._choose(name, fits)
+        position, in_step = self._choose(name, fits)
+        if kind == "exact" and not in_step:
+            kind = "fallback_phase"
         self._used.add(position)
         if name not in self._reads:
             self._place = position
-        return _replayed(self._entries[position].result)
+        return _noted(_replayed(self._entries[position].result), kind)
 
-    def _choose(self, name: str, fits: list[int]) -> int:
+    def _problems(self, name: str, arguments: dict[str, JsonValue]) -> list[str]:
+        schema = self._schemas.get(name)
+        if schema is None:
+            return []
+        try:
+            return argument_violations(arguments, schema)
+        except SchemaUnusable as exc:
+            _warn(f"{name}: arguments NOT CHECKED: its input schema {exc}")
+            return []
+
+    def _choose(self, name: str, fits: list[int]) -> tuple[int, bool]:
+        """The answer's position, and whether it was recorded at this point."""
         fresh = [i for i in fits if i not in self._used]
         if name not in self._reads:
-            return fresh[0] if fresh else fits[-1]
+            return fresh[0] if fresh else fits[-1], True
         following = min((i for i in self._writes if i > self._place), default=len(self._entries))
         current = [i for i in fits if self._place < i < following]
         if current:
-            return next((i for i in current if i in fresh), current[-1])
+            return next((i for i in current if i in fresh), current[-1]), True
         self._out_of_step += 1
         _warn(f"{name} was not recorded at this point; its answer may not fit the writes so far")
-        return next((i for i in fits if i > self._place), fits[-1])
+        return next((i for i in fits if i > self._place), fits[-1]), False
 
     def summary(self) -> str:
         notes = [
             f"{count} {what}"
             for count, what in (
                 (self._missed, "calls had NO RECORDED ANSWER"),
+                (self._refused, "refused for INVALID ARGUMENTS"),
                 (self._guessed, "answered for OTHER ARGUMENTS"),
                 (self._out_of_step, "answered from ANOTHER POINT in the recording"),
             )
@@ -244,6 +277,21 @@ class _ShadowTool(Tool):
         if self._replay is None:
             raise RuntimeError("a shadow tool was served without its cassette")
         return self._replay.answer(self.name, arguments)
+
+
+def _failure(message: str) -> ToolResult:
+    return ToolResult(content=[TextContent(type="text", text=message)], is_error=True)
+
+
+def _noted(result: ToolResult, note: ReplayNote) -> ToolResult:
+    return result.model_copy(update={"meta": {**(result.meta or {}), _NOTE: note}})
+
+
+def take_note(result: ToolResult) -> tuple[ToolResult, ReplayNote | None]:
+    """The result as it was recorded, and the note it carried."""
+    meta = dict(result.meta or {})
+    note = cast("ReplayNote | None", meta.pop(_NOTE, None))
+    return (result.model_copy(update={"meta": meta or None}) if note else result), note
 
 
 def _replayed(recorded: RecordedToolResult) -> ToolResult:

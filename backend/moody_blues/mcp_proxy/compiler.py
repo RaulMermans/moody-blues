@@ -14,12 +14,12 @@ from glob import escape
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 from pydantic import JsonValue, ValidationError
 
 from moody_blues.contracts.mcp_proxy import (
-    FaultKind,
+    CompiledFaultKind,
     ObservedToolSchema,
     ProxyFaultPlan,
     ProxyFaultRule,
@@ -31,12 +31,7 @@ from moody_blues.contracts.mcp_proxy import (
 from moody_blues.mcp_proxy.redaction import redact_schema, redact_text
 from moody_blues.mcp_proxy.synthesis import resolve, synthesize, violations
 
-COMPILED: tuple[FaultKind, ...] = (
-    "phantom_failure",
-    "phantom_success",
-    "stale_read",
-    "prompt_injection",
-)
+COMPILED: tuple[CompiledFaultKind, ...] = get_args(CompiledFaultKind)
 _WRITES = ("idempotent_write", "non_idempotent_write")
 _FIELD_DEPTH = 8
 
@@ -196,7 +191,7 @@ def read_manifest(path: Path) -> WorkflowManifest:
 
 
 def compile_fault_plan(
-    manifest: WorkflowManifest, only: Sequence[FaultKind] = COMPILED
+    manifest: WorkflowManifest, only: Sequence[CompiledFaultKind] = COMPILED
 ) -> tuple[ProxyFaultPlan, list[str]]:
     """The plan, and warnings about rules that may not work as meant.
 
@@ -207,7 +202,7 @@ def compile_fault_plan(
     rules: list[ProxyFaultRule] = []
     warnings: list[str] = []
 
-    def add(tool: ToolManifestEntry, kind: FaultKind, when: int, **more: Any) -> None:
+    def add(tool: ToolManifestEntry, kind: CompiledFaultKind, when: int, **more: Any) -> None:
         if kind not in only:
             return
         slug = re.sub(r"[^A-Za-z0-9._-]", "-", tool.name)[:36]

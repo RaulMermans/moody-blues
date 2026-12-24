@@ -15,7 +15,7 @@ covers Next.js API drift; these rules take precedence.)
 | `backend/moody_blues/sandbox/` | `SandboxRunner` interface + Docker implementation |
 | `backend/moody_blues/world/` | World Engine: shared store, gateway core and fault boundaries, the explicit plugin registry, `verify_world`, the CRM (store, Oracle, scenarios, reference executors, `crm_plugin.py`) |
 | `backend/moody_blues/world/jobqueue/` | Job Queue World: store, gateway, worker, verifier, scenarios, reference executors, plugin |
-| `backend/moody_blues/mcp_proxy/` | MCP proxy: observes tool listings and calls, writes a JSONL ledger, injects faults from a plan (`chaos.py`), compiles plans from an owner's manifest (`compiler.py`), records and replays raw answers (`cassette.py`), and grades behavior from the ledger (`oracle.py`). Its commands are in `commands.py`. Imports no sandbox, world or Truth Oracle |
+| `backend/moody_blues/mcp_proxy/` | MCP proxy: observes tool listings and calls, writes a JSONL ledger, injects faults from a plan (`chaos.py`), compiles plans from an owner's manifest (`compiler.py`), records and replays raw answers (`cassette.py`), grades behavior from the ledger (`oracle.py`), and bundles and sends the evidence (`bridge.py`). Its commands are in `commands.py`. Imports no sandbox, world or Truth Oracle |
 | `backend/moody_blues/experiments/` | Experiment runtime: trusted coordinator, protocol validation, step harness, evidence journal, crash recovery, spend ledger |
 | `backend/moody_blues/investigator/` | Investigator: deterministic workflow around one model, prompt building, observations, findings, generated-code preflight, evaluation |
 | `backend/moody_blues/evaluation/` | Registered evaluation: manifests and frozen plans, trial eligibility, attribution, adaptation scoring, hash-chained journals, reports, evidence audit |
@@ -29,7 +29,7 @@ covers Next.js API drift; these rules take precedence.)
 | `examples/job-queue-agent/` | The same for Job Queue World |
 | `examples/mcp-proxy/` | Proxy demo: a mock MCP server, a scripted client, a fault plan and a confirmed manifest |
 | `scripts/` | Local setup: `check-prereqs.sh`, `local-env.sh`, `quickstart.sh`, `clean-local.sh`. Bash only, and free of side effects outside `.moody-local` |
-| `backend/moody_blues/cli.py` | `doctor`, `docker-smoke`, `vultr-smoke`, `vultr-models`, `world-demo`, `world-run`, `agent-run`, `agent-eval`, `experiment-demo`, `experiment-live`, `experiment-recover`, `external-preflight`, `external-run`, `external-investigate`, `external-demo`, `local-preflight`, `investigator-preflight`, `investigator-demo`, `investigator-live`, `investigator-eval`, `investigator-repro`, `evidence-audit`, `eval-freeze`, `eval-verify`, `eval-freeze-followup`, `eval-run`, `eval-repro`, `eval-report`, `bench-freeze`, `bench-verify`, `bench-run`, `bench-repro`, `bench-report`, `recorded-export`, `recorded-verify`, `evidence-verify`, `containment-report`, `ledger-verify`, `live-budget`, `proxy`, `proxy-init`, `proxy-compile`, `proxy-verify` |
+| `backend/moody_blues/cli.py` | `doctor`, `docker-smoke`, `vultr-smoke`, `vultr-models`, `world-demo`, `world-run`, `agent-run`, `agent-eval`, `experiment-demo`, `experiment-live`, `experiment-recover`, `external-preflight`, `external-run`, `external-investigate`, `external-demo`, `local-preflight`, `investigator-preflight`, `investigator-demo`, `investigator-live`, `investigator-eval`, `investigator-repro`, `evidence-audit`, `eval-freeze`, `eval-verify`, `eval-freeze-followup`, `eval-run`, `eval-repro`, `eval-report`, `bench-freeze`, `bench-verify`, `bench-run`, `bench-repro`, `bench-report`, `recorded-export`, `recorded-verify`, `evidence-verify`, `containment-report`, `ledger-verify`, `live-budget`, `proxy`, `proxy-init`, `proxy-compile`, `proxy-verify`, `proxy-export`, `proxy-push` |
 | `frontend/` | Next.js UI; talks to the backend only via server-side route handlers |
 | `tests/unit` | Offline, no Docker, no network |
 | `tests/world` | World Engine against real SQLite files; offline; part of `make test` |
@@ -186,7 +186,7 @@ Before declaring a checkpoint: `make check` (all but live Vultr).
   protocol version. Evidence stays at schema 1 unless it holds an external run (2) or a run from another world (3).
 
 **MCP proxy**
-- See ADRs 0018 to 0020, and `docs/architecture/mcp-proxy.md`. Without a fault plan the proxy returns and raises exactly what upstream did.
+- See ADRs 0018 to 0021, and `docs/architecture/mcp-proxy.md`. Without a fault plan the proxy returns and raises exactly what upstream did.
   Recording never fails or changes a call.
 - Faults come only from an operator's plan and are deterministic. Record both what the client was told and what upstream did, and mark a
   fault only if it was delivered. A canary tool call never reaches upstream.
@@ -196,6 +196,12 @@ Before declaring a checkpoint: `make check` (all but live Vultr).
   Never compile a phantom fault for a tool that is `unknown` or unconfirmed, and never set `confirmed` for the owner.
 - A cassette holds unredacted answers. It is owner-only (0600), never overwritten, never committed, and never mixed with a ledger. Keep
   `contains_unredacted_payloads` in it. A replay opens no connection, and its ledger says it was one: `upstream_executed` is then simulated.
+- A replay checks arguments against the recorded input schema before it looks for an answer, and records on every call how the answer was found. A
+  violation never rests on a guess that the agent was told: the check is `undetermined`.
+- Only a `ProxyEvidenceBundle` leaves the machine. Export, push and the API refuse a cassette and an unredacted ledger, and redact again what
+  they accept. Never add a route, option or field that carries a cassette. `v1` is read by others: a change they cannot ignore is a new `schema_version`.
+- `proxy-push` sends once, follows no redirect, and prints neither the token nor the receiver's answer. Without `--dry-run` it is an external action: run it only when asked.
+- `/api/mcp-proxy/*` is stateless and needs the operator token. It opens no path that a request names, and never confirms a tool for its owner.
 - Resources and prompts pass through unrecorded and unfaulted, and a replay has none. Tool descriptions are never poisoned.
 - `ProtocolOracle` grades behavior, never state. Never present its verdict as the Truth Oracle's, or its PASS as a task done. What the record
   cannot settle is `undetermined`, and a run where no check was exposed is `INCONCLUSIVE`.

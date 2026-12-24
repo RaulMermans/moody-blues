@@ -1,4 +1,5 @@
-"""Makes the simplest plausible value for a tool's output schema, and says where it falls short.
+"""Makes the simplest plausible value for a tool's output schema, says where it falls short, and
+checks arguments against an input schema.
 
 A strict MCP client refuses a success that does not match the declared schema, and then the agent
 never sees it. The schema comes from the server, so it is untrusted and nothing
@@ -7,6 +8,7 @@ it refers to is fetched.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -49,7 +51,39 @@ def synthesize(schema: dict[str, Any]) -> Synthesis:
 
 def violations(value: JsonValue, schema: dict[str, Any]) -> list[str]:
     """Why a client would refuse the value. The same check, by the same library, as the MCP SDK's
-    client. ``jsonschema`` and ``referencing`` are therefore always installed with it."""
+    client."""
+    try:
+        errors = _errors(value, schema, formats=True)
+    except SchemaUnusable as exc:
+        return [f"the output schema {exc}"]
+    return [f"{error.json_path}: {error.message}" for error in errors]
+
+
+def argument_violations(arguments: JsonValue, schema: dict[str, Any]) -> list[str]:
+    """Why a server that enforces its input schema would refuse the arguments. Raises
+    ``SchemaUnusable`` if that cannot be told.
+
+    Formats are not checked, as in the MCP SDK's own server. No argument's value is repeated:
+    the ledger hides a password by its name, and could not find it again inside a sentence.
+    """
+    found: list[str] = []
+    for error in _errors(arguments, schema, formats=False):
+        if error.validator in ("required", "additionalProperties"):  # these name properties only
+            why = error.message
+        elif error.validator == "type":
+            why = f"is not of type {json.dumps(error.validator_value)}"
+        else:
+            why = f"does not satisfy {json.dumps(error.validator)}"
+        found.append(f"{error.json_path}: {why}")
+    return found
+
+
+class SchemaUnusable(ValueError):
+    """The schema is broken, or refers to something that is not in it."""
+
+
+def _errors(value: JsonValue, schema: dict[str, Any], *, formats: bool) -> list[Any]:
+    """``jsonschema`` and ``referencing`` are always installed: the MCP SDK depends on them."""
     from jsonschema.exceptions import SchemaError
     from jsonschema.validators import validator_for
     from referencing import Registry
@@ -59,12 +93,14 @@ def violations(value: JsonValue, schema: dict[str, Any]) -> list[str]:
         kind: Any = validator_for(schema)
         kind.check_schema(schema)
         empty = cast(Any, Registry)()  # by default a remote ``$ref`` would be downloaded
-        checker = kind(schema, registry=empty, format_checker=kind.FORMAT_CHECKER)
-        return [f"{error.json_path}: {error.message}" for error in checker.iter_errors(value)]
+        checker = kind(
+            schema, registry=empty, format_checker=kind.FORMAT_CHECKER if formats else None
+        )
+        return list(checker.iter_errors(value))
     except SchemaError as exc:
-        return [f"the output schema is not valid: {exc.message}"]
+        raise SchemaUnusable(f"is not valid: {exc.message}") from exc
     except (Unresolvable, re.error, RecursionError) as exc:
-        return [f"the output schema cannot be checked: {type(exc).__name__}: {exc}"]
+        raise SchemaUnusable(f"cannot be checked: {type(exc).__name__}: {exc}") from exc
 
 
 def resolve(node: dict[str, Any], root: dict[str, Any]) -> object:

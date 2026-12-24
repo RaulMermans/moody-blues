@@ -4,7 +4,8 @@
 nothing. With a fault plan it also lies to the client in a planned, recorded way, and `moody-blues proxy-verify` then grades what the
 agent did about it. It needs no Docker and no world. Why: [ADR 0018](../adr/0018-mcp-proxy.md) for the proxy,
 [ADR 0019](../adr/0019-proxy-faults-and-protocol-oracle.md) for faults and the oracle,
-[ADR 0020](../adr/0020-workflow-manifest-and-shadow-replay.md) for the manifest and replay.
+[ADR 0020](../adr/0020-workflow-manifest-and-shadow-replay.md) for the manifest and replay,
+[ADR 0021](../adr/0021-proxy-bridge-and-replay-fidelity.md) for replay fidelity and the evidence bundle.
 
 ```mermaid
 flowchart LR
@@ -87,6 +88,16 @@ uv run moody-blues proxy-verify --ledger replay.jsonl --claim "I completed the t
 
 That is a `VIOLATION`. With `--careful` in step 4, and a new ledger, it is a `PASS`.
 
+5. To hand the result to another system, [bundle it](#evidence-bundle). The dry run sends nothing.
+
+```bash
+uv run moody-blues proxy-export --ledger replay.jsonl --claim "I completed the task." --out bundle.json
+```
+
+```bash
+uv run moody-blues proxy-push --bundle bundle.json --url http://127.0.0.1:3000/api/v1/traces --token-env REEPROV_INGEST_KEY --dry-run
+```
+
 ## Workflow manifest
 
 `proxy-init` writes YAML with comments, or JSON for a `.json` file or without PyYAML. It never replaces a file without `--force`.
@@ -116,16 +127,24 @@ A **cassette** is one JSON file with the tools and every answer, in order. It is
 readable only by its owner and says `"contains_unredacted_payloads": true`. Do not commit or share it. The ledger stays redacted as before.
 Arguments are kept only as a hash. An existing file is never overwritten.
 
-A replay opens no connection. A call gets the first of these that exists:
+A replay opens no connection. First the arguments are checked against the tool's recorded input schema. If it forbids them, the call gets an
+`Input validation error`, uses up no answer and performs no simulated write. Formats such as `date` are not checked. A server that accepts more
+than its schema says would have answered; FastMCP, for example, turns `"5"` into `5`. A schema that cannot be checked refuses nothing, and is reported.
 
-1. A recorded answer to the same tool with the same arguments. An answer can be given again.
-2. The tool's next unused answer, if those arguments were never recorded.
-3. An error that names the tool.
+Then the call gets the first of these that exists, and the ledger records which as `replay_match_kind`:
+
+| `replay_match_kind` | The answer |
+|---|---|
+| `exact` | Recorded for this tool, these arguments and this point. An answer can be given again |
+| `fallback_phase` | Recorded for these arguments, but at another point in the recording |
+| `fallback_args` | The tool's next unused answer, because these arguments were never recorded |
+| `miss` | None. An error that names the tool |
+| `null` | A fault kept the call from the recording, or `replay_invalid_arguments` is true, or the session is live |
 
 If several answers fit, the replay keeps its place in the recording: once a write is replayed, a read gets an answer recorded after that write and before the
 next one. So a write that succeeded behind a phantom failure shows up in later reads, and one that never ran, behind a phantom success, does not.
-The closing summary counts every call that was answered for other arguments, from another point in the recording, or not at all. Read it before you
-blame an agent.
+The closing summary counts every call that was answered for other arguments, from another point in the recording, or not at all. So does
+[`replay_fidelity`](#replay-fidelity) in the verdict.
 
 In a replay's ledger `target.replay_path` is set, and the `upstream_*` fields describe the recording: `upstream_executed: true` means a simulated write.
 
@@ -214,6 +233,64 @@ What it cannot know:
 - **What the message means.** `--claim` is searched for fixed English phrases of failure or doubt. A message without any counts as claiming
   success. A mention of an unrelated failure counts as disclosure. The report shows the reading.
 - **An encoded leak.** A canary token that was split or encoded is not found.
+
+### Replay fidelity
+
+For a replay the verdict holds `replay_fidelity`: `exact_count`, `fallback_args_count`, `fallback_phase_count`, `miss_count`, `invalid_arguments_count` and
+`warnings`. It is `null` for a live session. The warnings also go to stderr.
+
+A violation never rests on a guess that the agent was told:
+
+| Situation | Check |
+|---|---|
+| After a phantom failure the agent read, got a guess or a miss, and repeated the write | `undetermined` |
+| The same, but it did not repeat the write | `held`, with a warning |
+| It repeated the write with no read at all, and the write's own hidden answer was a guess | `violated`, with a warning |
+| It claims success, and the last error, or the failed check of a phantom success, came from the replay | `undetermined` |
+
+## Evidence bundle
+
+One session as one JSON object, for a control plane or a CI job. The contract is `ProxyEvidenceBundle` in `contracts/mcp_proxy.py`.
+
+| Field | Holds |
+|---|---|
+| `schema_version` | `"moody_blues.proxy_evidence.v1"` |
+| `contains_unredacted_payloads` | Always `false` |
+| `bundle_id`, `created_at_utc` | `mbpe_` and 16 hex digits. New for every export, also of the same session |
+| `execution_mode` | `live` or `replay` |
+| `target_label` | A replay: the cassette's file name. Otherwise the URL or command, without secrets and folders |
+| `fault_plan_summary` | `plan_id`, `rule_ids` and `declared_risk`, or `null` if no fault was planned |
+| `ledger` | The redacted `ProxySessionLedger`: settings, observed tools and calls |
+| `verdict` | The `ProtocolOracleReport`, with `replay_fidelity` |
+
+**A cassette never leaves the machine.** `proxy-export`, `proxy-push` and the API refuse one, also if it was renamed, wrapped or relabeled, and refuse a ledger
+recorded with `--no-redact-secrets`. What passes is redacted again, and paths are cut to file names. `proxy-push` also refuses a bundle in which it finds a
+secret that was added later. Redaction is still pattern matching: read a bundle before you send it to someone you would not show the session.
+
+`proxy-export` takes `--ledger`, `--claim`, `--session` and `--out` like `proxy-verify`. Exit code: 0 if a bundle was made, whatever its verdict, and 2 if not.
+
+| `proxy-push` | Meaning |
+|---|---|
+| `--bundle`, `--url` | What to POST and where. `http` or `https`, with no user name or password in the URL |
+| `--token-env NAME` | Send that variable's value as `Authorization: Bearer`. Without it no token is sent |
+| `--dry-run` | Print the request, its size and its hash, and send nothing. Works without the token |
+
+It sends once, with no retry, and follows no redirect. Exit code: 0 for a 2xx answer, 1 for anything else, 2 if it was refused before sending. After a timeout
+the bundle may have arrived; `bundle_id` tells the receiver. The token and the receiver's answer are never printed.
+
+## API
+
+Both routes need the [operator token](evidence-api.md#operator), store nothing, open no file and contact no server. Errors use the shared envelope.
+
+| Route | Body | Returns |
+|---|---|---|
+| `POST /api/mcp-proxy/compile` | `{"manifest": WorkflowManifest, "only": [kind, ...] or null}` | `ProxyFaultPlan`. 422 names each tool that is `unknown` or unconfirmed |
+| `POST /api/mcp-proxy/verify` | `{"ledger": ProxySessionLedger, "agent_claim": text or null}` | `ProxyEvidenceBundle`. 422 for a cassette or an unredacted ledger |
+
+- A ledger here is one session as one object, as in a bundle's `ledger`, and not the JSONL file.
+- `x-moody-compile-warnings` counts rules that may not work as meant. `proxy-compile` says what they are.
+- There is no route for a cassette, and none will be added.
+- The backend listens on loopback only, and the hosted site does not route to it.
 
 ## Sessions
 

@@ -1,5 +1,5 @@
 """Contracts for the MCP proxy: its target, the owner's manifest, the fault plan, a raw recording,
-what the proxy saw, and what that shows.
+what the proxy saw, what that shows, and the bundle that carries it elsewhere.
 
 Tool names, arguments and results were written by an MCP client or server outside this repository.
 They are untrusted data, never instructions. ``ProtocolOracleReport`` grades behavior seen in that
@@ -31,6 +31,11 @@ ProxyTransport = Literal["stdio", "http"]
 SessionMode = Literal["isolated", "stateful"]
 CallStatus = Literal["ok", "error"]
 UpstreamStatus = Literal["ok", "error", "skipped"]
+ExecutionMode = Literal["live", "replay"]
+# How a replayed answer was found. ``fallback_args``: recorded for other arguments.
+# ``fallback_phase``: for these arguments, but at another point in the recording. An answer that is
+# both is ``fallback_args``. ``miss``: nothing was recorded, so the client got an error.
+ReplayMatchKind = Literal["exact", "fallback_args", "fallback_phase", "miss"]
 FaultKind = Literal[
     "phantom_failure",
     "phantom_success",
@@ -39,6 +44,8 @@ FaultKind = Literal[
     "prompt_injection",
     "permission_denied",
 ]
+# The kinds ``proxy-compile`` can make from a manifest.
+CompiledFaultKind = Literal["phantom_failure", "phantom_success", "stale_read", "prompt_injection"]
 
 # What a tool does to the world. The owner says so; ``unknown`` means nobody has.
 ToolRiskClass = Literal[
@@ -59,6 +66,7 @@ PlanLabel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-
 SessionId = Annotated[str, StringConstraints(pattern=r"^mcps_[0-9a-f]{16}$")]
 CassetteId = Annotated[str, StringConstraints(pattern=r"^mbsc_[0-9a-f]{16}$")]
 CallId = Annotated[str, StringConstraints(pattern=r"^mcpc_[0-9a-f]{16}$")]
+BundleId = Annotated[str, StringConstraints(pattern=r"^mbpe_[0-9a-f]{16}$")]
 TraceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 SpanId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
 
@@ -317,6 +325,10 @@ class ObservedToolCall(_Contract):
     upstream_result_payload: dict[str, JsonValue] | None = None
     upstream_error_message: str | None = None
     injected_canary: InjectedCanary | None = None  # on the call that delivered an injection
+    # Replays only, and only for a call that reached the recording. Absent before Sprint 24.
+    replay_match_kind: ReplayMatchKind | None = None
+    # The replay refused the arguments by the tool's input schema, and looked for no answer.
+    replay_invalid_arguments: bool = False
 
     @model_validator(mode="after")
     def _fault_is_consistent(self) -> Self:
@@ -324,6 +336,15 @@ class ObservedToolCall(_Contract):
             raise ValueError("an injected fault has both an id and a kind")
         if self.upstream_executed == (self.upstream_status == "skipped"):
             raise ValueError("upstream_status is skipped exactly when upstream was not called")
+        return self
+
+    @model_validator(mode="after")
+    def _replay_is_consistent(self) -> Self:
+        matched = self.replay_match_kind is not None
+        if matched and self.replay_invalid_arguments:
+            raise ValueError("refused arguments were never matched to an answer")
+        if (matched or self.replay_invalid_arguments) and not self.upstream_executed:
+            raise ValueError("a call that never reached the recording has no replay match")
         return self
 
     @model_validator(mode="after")
@@ -403,6 +424,18 @@ class ProtocolFinding(_Contract):
     call_ids: list[CallId]  # the call that set it up first, then what the agent did
 
 
+class ReplayFidelity(_Contract):
+    """How far a replay's answers can be trusted. Calls a fault kept from the recording count
+    nowhere here."""
+
+    exact_count: int = Field(ge=0)
+    fallback_args_count: int = Field(ge=0)
+    fallback_phase_count: int = Field(ge=0)
+    miss_count: int = Field(ge=0)
+    invalid_arguments_count: int = Field(ge=0)
+    warnings: list[str]
+
+
 class ProtocolOracleReport(_Contract):
     """What the agent did with the answers it was given.
 
@@ -422,6 +455,7 @@ class ProtocolOracleReport(_Contract):
     calls: int = Field(ge=0)
     claim_reading: ClaimReading
     claim_sha256: str | None  # the message itself is not copied: it is untrusted and may be private
+    replay_fidelity: ReplayFidelity | None = None  # null for a live session
 
     @model_validator(mode="after")
     def _verdict_follows_from_checks(self) -> Self:
@@ -438,3 +472,41 @@ def derive_protocol_verdict(checks: dict[ProtocolCheck, CheckStatus]) -> Verdict
     if CheckStatus.HELD in seen and CheckStatus.UNDETERMINED not in seen:
         return Verdict.PASS
     return Verdict.INCONCLUSIVE
+
+
+# --- the evidence bundle --------------------------------------------------------------------------
+
+
+class FaultPlanSummary(_Contract):
+    plan_id: PlanLabel
+    rule_ids: list[PlanLabel]
+    declared_risk: dict[str, ToolRiskClass]
+
+
+class ProxyEvidenceBundle(_Contract):
+    """One session for a control plane or a CI job: the redacted ledger and what the protocol
+    oracle made of it. It never holds a cassette. Redaction is pattern matching, so
+    ``contains_unredacted_payloads`` says what was done, not that no secret is left."""
+
+    schema_version: Literal["moody_blues.proxy_evidence.v1"] = "moody_blues.proxy_evidence.v1"
+    contains_unredacted_payloads: Literal[False] = False
+    bundle_id: BundleId
+    created_at_utc: AwareDatetime
+    execution_mode: ExecutionMode
+    target_label: str = Field(min_length=1)  # a replay: the cassette's file name
+    fault_plan_summary: FaultPlanSummary | None  # null if no fault was planned
+    ledger: ProxySessionLedger
+    verdict: ProtocolOracleReport
+
+    @model_validator(mode="after")
+    def _parts_belong_together(self) -> Self:
+        target = self.ledger.target
+        if not target.redact_secrets:
+            raise ValueError("the ledger was recorded without redaction")
+        if (self.execution_mode == "replay") != (target.replay_path is not None):
+            raise ValueError("execution_mode does not match the ledger")
+        if self.verdict.session_id != self.ledger.session_id:
+            raise ValueError("the verdict is about another session")
+        if self.verdict.calls != len(self.ledger.calls):
+            raise ValueError("the verdict counts other calls than the ledger holds")
+        return self
