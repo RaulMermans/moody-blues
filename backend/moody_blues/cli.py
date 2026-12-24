@@ -25,6 +25,7 @@ Commands:
   recorded-verify         Check the recorded investigations against manifest and source (free).
   containment-report      Attempt harmless escapes on this host and write the evidence (free).
   ledger-verify           Print the ledger's hash and totals, or fail if it is corrupt (free).
+  proxy                   Serve an MCP server through a passthrough proxy that records tool calls.
 """
 
 from __future__ import annotations
@@ -804,6 +805,24 @@ def _bench(settings: Settings, args: argparse.Namespace) -> int:
             return commands.report_results(settings, out=args.out)
 
 
+def _proxy(settings: Settings, args: argparse.Namespace) -> int:
+    from pydantic import ValidationError
+
+    from moody_blues.contracts.mcp_proxy import ProxyTargetConfig
+    from moody_blues.mcp_proxy.server import serve
+
+    try:
+        config = ProxyTargetConfig.from_cli(args.target, args.transport, args.ledger)
+    except ValidationError as exc:
+        print(f"moody-blues proxy: {exc.errors()[0]['msg']}", file=sys.stderr)
+        return 2
+    path = config.ledger_path
+    if path is None:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        path = rehearsal_artifacts(settings) / "mcp-proxy" / f"{stamp}-{os.getpid()}.jsonl"
+    return serve(config, path)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="moody-blues")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -946,6 +965,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     rp.add_argument("--experiment", required=True)
     rp.add_argument("--runs", type=int, default=5)
     rp.add_argument("--confirm-billable", action="store_true")
+    px = sub.add_parser("proxy", help="observe an MCP server; serves MCP over stdio")
+    px.add_argument("--target", required=True, help="Streamable HTTP URL, or a command to run")
+    px.add_argument("--transport", choices=["stdio", "http"], help="default: http for a URL")
+    px.add_argument("--ledger", type=Path, help="JSONL file to append to")
     args = parser.parse_args(argv)
     color = sys.stdout.isatty() and not getattr(args, "no_color", False)
 
@@ -993,6 +1016,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return ledger_verify(settings)
         case "bench-freeze" | "bench-verify" | "bench-run" | "bench-repro" | "bench-report":
             return _bench(settings, args)
+        case "proxy":
+            return _proxy(settings, args)
         case "live-budget":
             return live_budget(settings, args.import_report)
         case "investigator-preflight" | "investigator-demo" | "investigator-live":
