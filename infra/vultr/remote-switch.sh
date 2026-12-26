@@ -42,7 +42,12 @@ serving() {
     [[ "$i" -lt 30 ]] || return 1
   done
   # Anything other than loopback here means a private service is listening in public.
-  if ss -H -ltn '( sport = :8000 or sport = :3000 )' | awk '{print $4}' | grep -qv '^127\.0\.0\.1:'; then
+  local listeners
+  if ! listeners="$(ss -H -ltn '( sport = :8000 or sport = :3000 )')"; then
+    echo "could not verify private service listen addresses" >&2
+    return 1
+  fi
+  if awk 'NF {print $4}' <<<"$listeners" | grep -v '^127\.0\.0\.1:' >/dev/null; then
     echo "a private service is not bound to loopback" >&2
     return 1
   fi
