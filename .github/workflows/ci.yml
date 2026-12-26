@@ -30,7 +30,7 @@ jobs:
           report="$(mktemp -d)"
           trap 'rm -rf "$report"' EXIT
           status=0
-          docker run --rm -v "$PWD:/repo:ro" -v "$report:/report" zricethezav/gitleaks:v8.30.0 git /repo --redact=100 --no-banner --report-format json --report-path /report/findings.json || status=$?
+          docker run --rm -v "$PWD:/repo:ro" -v "$report:/report" zricethezav/gitleaks:v8.30.0 git /repo --redact=100 --no-banner --gitleaks-ignore-path /repo/.gitleaksignore --report-format json --report-path /report/findings.json || status=$?
           if [ -f "$report/findings.json" ]; then
             jq -r '.[] | {rule: .RuleID, file: .File, line: .StartLine, commit: .Commit, fingerprint: .Fingerprint}' "$report/findings.json"
           fi
