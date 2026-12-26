@@ -25,7 +25,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.0 git /repo --redact --no-banner
+      - name: Scan full Git history (redacted diagnostics)
+        run: |
+          report="$(mktemp -d)"
+          trap 'rm -rf "$report"' EXIT
+          status=0
+          docker run --rm -v "$PWD:/repo:ro" -v "$report:/report" zricethezav/gitleaks:v8.30.0 git /repo --redact=100 --no-banner --report-format json --report-path /report/findings.json || status=$?
+          if [ -f "$report/findings.json" ]; then
+            jq -r '.[] | {rule: .RuleID, file: .File, line: .StartLine, commit: .Commit, fingerprint: .Fingerprint}' "$report/findings.json"
+          fi
+          exit "$status"
 
   deployment:
     name: Deployment · shellcheck, Caddyfile
