@@ -7,3 +7,11 @@ c0a136e30834996c130a46026fd3b02088c85758:tests/unit/test_live_switch.py:generic-
 ec5f2ccdf81b21cb25f5bdbb57dbe5bb5a0c95eb:docs/evaluations/sprint-19/spec-r2.json:generic-api-key:421
 8bc449a7ac6c537dcf126413e88e2777875aa5bd:docs/evaluations/sprint-19/spec-r3.json:generic-api-key:421
 b92bf69cc80479293789a5c71b76cdf8838c4743:docs/evaluations/sprint-19/spec-r4.json:generic-api-key:421
+# False positive: Synthetic nesting canary, not a credential; tests redaction depth.
+f4885da1c5071bc1369924c72b2a28f781728e0b:tests/unit/test_mcp_proxy_cassette.py:generic-api-key:435
+# False positive: Synthetic Basic auth example encoding a test password, used in redaction tests.
+5c868cd0b5d398035ac461308a67a3d7c35cb754:tests/unit/test_mcp_proxy.py:curl-auth-header:367
+# False positive: Deliberately invalid fixture JWT (19-character HS256 signature), used in redaction tests.
+5c868cd0b5d398035ac461308a67a3d7c35cb754:tests/unit/test_mcp_proxy.py:jwt:362
+# False positive: Synthetic prompt-injection canary explicitly marked as bait, not a credential.
+5c868cd0b5d398035ac461308a67a3d7c35cb754:tests/unit/test_mcp_proxy_chaos.py:generic-api-key:376

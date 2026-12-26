@@ -47,7 +47,7 @@ done
 problems=()
 $ok || problems+=("/ did not return 200")
 [[ "$(code "$site/containment")" == "200" ]] || problems+=("/containment did not return 200")
-curl -s -m 20 "$site/api/status" | grep -q '"backend":"connected"' || problems+=("backend not connected")
+curl -s -m 20 "$site/api/status" | grep '"backend":"connected"' >/dev/null || problems+=("backend not connected")
 [[ "$(code "$ki51_page")" == "200" ]] || problems+=("the KI-51 page did not return 200")
 [[ "$(wrong_status)" == "0" ]] || problems+=("'wrong status' still on the KI-51 page")
 
