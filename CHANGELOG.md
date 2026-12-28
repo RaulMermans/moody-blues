@@ -41,6 +41,10 @@ First version intended for developers beyond the project's author. Release statu
 - Foundational composable scenario contract (`moody_blues.scenario_spec.v1`) in `contracts/scenario_composition.py`, deterministic `derive_deterministic_seed()`, optional `--seed` / `trigger_overrides` in `proxy-compile`, and `compile_scenario_spec()` preserving owner-confirmation gates ([ADR 0022](docs/adr/0022-composable-scenario-foundation.md)).
 - `moody-blues --version` CLI flag, installed-package mode for `moody-blues doctor`, installed `moody-blues-sdk` discovery in `external/bundle.py`, non-root `infra/docker/Dockerfile.backend`, and [developer-alpha release checklist](docs/release/developer-alpha-checklist.md).
 - Canonical [capability registry](docs/architecture/capability-registry.md), [technical debt register](docs/architecture/technical-debt-register.md), [agent integration architecture](docs/architecture/agent-integration-architecture.md), [future evaluation protocol](docs/evaluations/future-evaluation-protocol.md), and [Sprints 26–30 roadmap](docs/architecture/roadmap-sprint-26-30.md).
+- Generalized `FaultSpec.operation` (TD-07), composable MCP faults (`span`, declarative `TriggerCondition`, `interrupted_workflow`, `partial_completion`, `FaultDeliverySummary`), and offline replay upstream-exception recording & multi-write phase tracking (TD-14) ([ADR 0023](docs/adr/0023-composable-faults-and-procedural-generation.md)).
+- Deterministic seeded procedural, randomized, and coverage-directed scenario generation (`backend/moody_blues/scenarios/`), parameterized CRM & Job Queue world execution, 7-gate safety validator, frozen comparative evaluator, and CLI commands `scenario-generate`, `scenario-run`, `scenario-reproduce`, and `scenario-eval`.
+- Explicit live MCP fault authorization (`--allow-live-faults --authorized-env`) blocking implicit or production-targeted live fault injection while keeping observation and offline `--replay` frictionless (TD-09).
+- Explicit `jsonschema` and `pyyaml` runtime dependency declarations in `pyproject.toml` and refreshed `uv.lock` (TD-06).
 
 ### Licensing
 

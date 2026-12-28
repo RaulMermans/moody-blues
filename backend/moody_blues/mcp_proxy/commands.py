@@ -49,6 +49,16 @@ def add_parsers(sub: Any) -> None:
     )
     px.add_argument("--fault-plan", type=Path, help="JSON fault plan; without it nothing changes")
     px.add_argument(
+        "--allow-live-faults",
+        action="store_true",
+        help="explicitly authorize fault injection against a live --target (prefer --replay)",
+    )
+    px.add_argument(
+        "--authorized-env",
+        metavar="ENV",
+        help="approved non-production environment label required with --allow-live-faults",
+    )
+    px.add_argument(
         "--record",
         type=Path,
         metavar="CASSETTE",
@@ -165,19 +175,22 @@ def _proxy(args: argparse.Namespace, default_ledger: Callable[[], Path]) -> int:
                 redact_secrets=args.redact_secrets,
                 fault_plan=plan,
                 record_path=args.record,
+                allow_live_faults=args.allow_live_faults,
+                authorized_env=args.authorized_env,
             )
+            server.validate_live_fault_authorization(config)
     except OSError as exc:
         _say(args, f"cannot read the fault plan: {exc}")
         return 2
     except ValidationError as exc:
         _say(args, exc.errors()[0]["msg"])
         return 2
-    except CassetteError as exc:
+    except (CassetteError, server.LiveFaultAuthorizationError) as exc:
         _say(args, str(exc))
         return 2
     try:
         return server.serve(config, config.ledger_path or default_ledger())
-    except CassetteError as exc:
+    except (CassetteError, server.LiveFaultAuthorizationError) as exc:
         _say(args, str(exc))
         return 2
 

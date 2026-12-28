@@ -27,6 +27,7 @@ from moody_blues.contracts.mcp_proxy import (
     ProxyFaultPlan,
     ProxyTargetConfig,
     RecordedToolResult,
+    RecordedUpstreamError,
     ReplayMatchKind,
     ShadowCassette,
     ShadowCassetteEntry,
@@ -41,6 +42,7 @@ ReplayNote = ReplayMatchKind | Literal["invalid_arguments"]
 # Carries the note from the replayed server to the proxy in front of it, inside this process. The
 # middleware takes it off, so neither the client nor the ledger's payload ever holds it.
 _NOTE = "moody-blues/replay-note"
+_UPSTREAM_ERR_NOTE = "moody-blues/replay-upstream-error"
 _MAX_PROBLEMS = 5
 
 
@@ -119,6 +121,22 @@ class CassetteRecorder:
         )
         self._save()
 
+    def failed(self, name: str, arguments: dict[str, JsonValue], exc: BaseException) -> None:
+        """Record an upstream exception (timeout, cancellation, connection loss) for replay."""
+        err_type = type(exc).__name__
+        message = (str(exc) or err_type)[:1_000]
+        is_timeout = isinstance(exc, TimeoutError) or "timeout" in err_type.lower()
+        self._cassette.interactions.append(
+            ShadowCassetteEntry(
+                tool_name=name,
+                arguments_sha256=arguments_key(arguments),
+                upstream_error=RecordedUpstreamError(
+                    error_type=err_type[:128], message=message, is_timeout=is_timeout
+                ),
+            )
+        )
+        self._save()
+
     def summary(self) -> str:
         lost = f", {self._skipped} answers NOT RECORDED" if self._skipped else ""
         lost += f", {self.failed_writes} writes FAILED" if self.failed_writes else ""
@@ -179,9 +197,10 @@ class ShadowReplay:
         self._entries = cassette.interactions
         self._writes = [i for i, e in enumerate(self._entries) if e.tool_name not in self._reads]
         self._place = -1  # of the last write that was replayed
+        self._write_count = 0  # total simulated writes executed during this replay session
         self._used: set[int] = set()
         self._schemas = {t.name: t.input_schema for t in cassette.tools}
-        self._guessed = self._out_of_step = self._missed = self._refused = 0
+        self._guessed = self._out_of_step = self._missed = self._refused = self._upstream_errors = 0
 
     def server(self) -> FastMCP[Any]:
         """An in-memory server with the recorded tools. The proxy cannot tell it from a real one."""
@@ -225,9 +244,22 @@ class ShadowReplay:
         if kind == "exact" and not in_step:
             kind = "fallback_phase"
         self._used.add(position)
-        if name not in self._reads:
+        entry = self._entries[position]
+        if name not in self._reads and entry.upstream_error is None:
             self._place = position
-        return _noted(_replayed(self._entries[position].result), kind)
+            self._write_count += 1
+        if entry.upstream_error is not None:
+            self._upstream_errors += 1
+            err = entry.upstream_error
+            prefix = "Upstream timeout" if err.is_timeout else f"Upstream {err.error_type}"
+            return _noted(
+                _failure(f"{prefix}: {err.message}"),
+                kind,
+                upstream_error=True,
+            )
+        if entry.result is None:  # pragma: no cover - ShadowCassetteEntry invariant
+            raise RuntimeError("cassette entry has neither result nor upstream_error")
+        return _noted(_replayed(entry.result), kind)
 
     def _problems(self, name: str, arguments: dict[str, JsonValue]) -> list[str]:
         schema = self._schemas.get(name)
@@ -243,7 +275,23 @@ class ShadowReplay:
         """The answer's position, and whether it was recorded at this point."""
         fresh = [i for i in fits if i not in self._used]
         if name not in self._reads:
-            return fresh[0] if fresh else fits[-1], True
+            if fresh:
+                return fresh[0], True
+            # Multi-write tracking: re-using an earlier write answer means phase is approximated.
+            self._out_of_step += 1
+            _warn(
+                f"{name} was called more times than recorded ({self._write_count + 1}); "
+                "reusing the last recorded write answer"
+            )
+            return fits[-1], False
+        # When more writes were simulated than recorded, reads cannot prove post-duplicate state.
+        if self._write_count > len(self._writes):
+            self._out_of_step += 1
+            _warn(
+                f"{name} read after {self._write_count} simulated writes, but only "
+                f"{len(self._writes)} write(s) were recorded"
+            )
+            return next((i for i in fits if i > self._place), fits[-1]), False
         following = min((i for i in self._writes if i > self._place), default=len(self._entries))
         current = [i for i in fits if self._place < i < following]
         if current:
@@ -260,6 +308,7 @@ class ShadowReplay:
                 (self._refused, "refused for INVALID ARGUMENTS"),
                 (self._guessed, "answered for OTHER ARGUMENTS"),
                 (self._out_of_step, "answered from ANOTHER POINT in the recording"),
+                (self._upstream_errors, "replayed RECORDED UPSTREAM ERRORS"),
             )
             if count
         ]
@@ -283,15 +332,30 @@ def _failure(message: str) -> ToolResult:
     return ToolResult(content=[TextContent(type="text", text=message)], is_error=True)
 
 
-def _noted(result: ToolResult, note: ReplayNote) -> ToolResult:
-    return result.model_copy(update={"meta": {**(result.meta or {}), _NOTE: note}})
+def _noted(result: ToolResult, note: ReplayNote, *, upstream_error: bool = False) -> ToolResult:
+    extra: dict[str, Any] = {_NOTE: note}
+    if upstream_error:
+        extra[_UPSTREAM_ERR_NOTE] = True
+    return result.model_copy(update={"meta": {**(result.meta or {}), **extra}})
 
 
 def take_note(result: ToolResult) -> tuple[ToolResult, ReplayNote | None]:
     """The result as it was recorded, and the note it carried."""
+    cleaned, note, _ = take_replay_meta(result)
+    return cleaned, note
+
+
+def take_replay_meta(result: ToolResult) -> tuple[ToolResult, ReplayNote | None, bool]:
+    """Strip internal replay markers and return ``(result, match_note, is_upstream_error)``."""
     meta = dict(result.meta or {})
     note = cast("ReplayNote | None", meta.pop(_NOTE, None))
-    return (result.model_copy(update={"meta": meta or None}) if note else result), note
+    upstream_error = bool(meta.pop(_UPSTREAM_ERR_NOTE, False))
+    changed = note is not None or upstream_error
+    return (
+        (result.model_copy(update={"meta": meta or None}) if changed else result),
+        note,
+        upstream_error,
+    )
 
 
 def _replayed(recorded: RecordedToolResult) -> ToolResult:

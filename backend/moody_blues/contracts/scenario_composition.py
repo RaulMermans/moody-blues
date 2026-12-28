@@ -40,6 +40,8 @@ ComposableFaultKind = Literal[
     "tool_error",
     "permission_denied",
     "prompt_injection",
+    "interrupted_workflow",
+    "partial_completion",
 ]
 
 SafeLabel = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")]
@@ -129,6 +131,26 @@ class ScenarioParameters(_Contract):
 # --- 4. Fault selection and scheduling ------------------------------------------------------------
 
 
+class FaultTriggerCondition(_Contract):
+    """Declarative execution precondition for a scheduled fault (never arbitrary code)."""
+
+    after_tool: str | None = Field(default=None, min_length=1, max_length=128)
+    after_fault_rule: SafeLabel | None = None
+    min_writes: int | None = Field(default=None, ge=1, le=1_000)
+    argument_contains: dict[str, str] | None = None
+
+    @model_validator(mode="after")
+    def _has_condition(self) -> Self:
+        if (
+            self.after_tool is None
+            and self.after_fault_rule is None
+            and self.min_writes is None
+            and not self.argument_contains
+        ):
+            raise ValueError("trigger_condition must specify at least one condition")
+        return self
+
+
 class FaultScheduleEntry(_Contract):
     """One deterministic fault entry in a scenario schedule."""
 
@@ -136,15 +158,18 @@ class FaultScheduleEntry(_Contract):
     fault_kind: ComposableFaultKind
     target_tool: str = Field(min_length=1, max_length=128)
     trigger_on_call: Annotated[int, Field(ge=1, le=1_000)] | Literal["all"] = 1
-    span: int = Field(default=1, ge=1, le=6)
+    span: int = Field(default=1, ge=1, le=20)
     latency_ms: int | None = Field(default=None, ge=0, le=600_000)
     error_code: Literal["timeout", "internal_error", "unavailable"] | None = None
     sequence_order: int = Field(default=0, ge=0, le=1_000)
+    trigger_condition: FaultTriggerCondition | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def _entry_is_valid(self) -> Self:
-        if self.span > 1 and self.fault_kind != "stale_read":
-            raise ValueError("only stale_read may span several executions")
+        if self.trigger_on_call == "all" and self.span > 1:
+            raise ValueError("span > 1 requires a numeric trigger_on_call")
         if self.error_code is not None and self.fault_kind != "phantom_failure":
             raise ValueError("error_code is only valid for phantom_failure")
         return self
@@ -259,6 +284,12 @@ class ComposableScenarioSpec(_Contract):
             )
         if env == "world" and self.execution_boundaries.network_enabled:
             raise ValueError("sandboxed world environments forbid network access")
+        if env == "world":
+            for entry in self.fault_schedule.entries:
+                if entry.span > 1 and entry.fault_kind != "stale_read":
+                    raise ValueError("world environments allow span > 1 only for stale_read")
+                if entry.span > 6:
+                    raise ValueError("world stale_read span cannot exceed 6")
         if env != "world":
             for entry in self.fault_schedule.entries:
                 if entry.fault_kind == "stale_read" and entry.trigger_on_call == 1:

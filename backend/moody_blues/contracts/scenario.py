@@ -9,9 +9,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from moody_blues.contracts.world import (
     CLIENT_REQUEST_ID_PATTERN,
@@ -22,6 +29,7 @@ from moody_blues.contracts.world import (
 )
 
 SCENARIO_SCHEMA_VERSION = 1
+OperationName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")]
 
 
 class FaultKind(StrEnum):
@@ -78,9 +86,9 @@ class FaultSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: FaultKind
-    # Closed on purpose: a fault targets one world's write, or reads. Which of these a scenario
-    # may use is that world's to say (``check_fault_targets``).
-    operation: Literal[ToolName.CREATE_CUSTOMER, "submit_job", "read"] = ToolName.CREATE_CUSTOMER
+    # Generalized (TD-07): any trusted world plugin declares its allowed operations via
+    # ``WorldDescriptor.fault_operations`` and enforces them with ``check_fault_targets``.
+    operation: OperationName = ToolName.CREATE_CUSTOMER.value
     occurrence: int = Field(default=1, ge=1, le=1000)
     span: int = Field(default=1, ge=1, le=6)
     error_code: ToolErrorCode = ToolErrorCode.TIMEOUT

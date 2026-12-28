@@ -161,7 +161,8 @@ def test_phantom_failure_on_idempotent_replay_changes_nothing(world_factory: Any
     [
         {"kind": "phantom_failure", "error_code": "not_found"},
         {"kind": "phantom_failure", "occurrence": 0},
-        {"kind": "phantom_success", "operation": "get_customer"},
+        {"kind": "phantom_success", "operation": "read"},
+        {"kind": "phantom_success", "operation": "INVALID OP"},
         {"kind": "corrupt_everything"},
         {"kind": "phantom_failure", "probability": 0.5},
     ],
@@ -169,6 +170,25 @@ def test_phantom_failure_on_idempotent_replay_changes_nothing(world_factory: Any
 def test_fault_spec_validation(bad: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         FaultSpec.model_validate(bad)
+
+
+def test_crm_scenario_rejects_write_fault_on_crm_read_operation() -> None:
+    with pytest.raises(ValidationError, match="no operation 'get_customer'"):
+        make_scenario(faults=[{"kind": "phantom_success", "operation": "get_customer"}])
+
+
+def test_fault_spec_and_injector_support_custom_world_operations_without_core_edits() -> None:
+    from moody_blues.contracts.scenario import check_fault_targets
+
+    custom = FaultSpec.model_validate({"kind": "phantom_failure", "operation": "charge_invoice"})
+    checked = check_fault_targets([custom], operations=frozenset({"charge_invoice", "read"}))
+    assert checked == [custom]
+    inj = FaultInjector(checked)
+    assert inj.next_execution("charge_invoice").spec == custom
+    with pytest.raises(ValueError, match="no operation 'charge_invoice'"):
+        check_fault_targets(
+            [custom], operations=frozenset({ToolName.CREATE_CUSTOMER.value, "read"})
+        )
 
 
 def test_scenario_rejects_two_faults_on_one_occurrence() -> None:

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Self, cast
+from urllib.parse import urlsplit
 
 from fastmcp import FastMCP
 from fastmcp.client.transports import ClientTransport, StdioTransport, StreamableHttpTransport
@@ -128,11 +130,48 @@ def build_proxy(
     return proxy
 
 
+_PROD_TOKEN = re.compile(r"(?:^|[._-])(?:prod|production|prd|live)(?:$|[._-])", re.IGNORECASE)
+
+
+class LiveFaultAuthorizationError(ValueError):
+    """Live fault injection was requested without explicit test-environment authorization."""
+
+
+def validate_live_fault_authorization(config: ProxyTargetConfig) -> None:
+    """Enforce explicit authorization for live MCP fault injection (TD-09).
+
+    Observation-only mode (no fault plan) and offline shadow replay (``--replay``) remain
+    available without extra flags. Live fault injection against a real target requires both
+    ``--allow-live-faults`` and a non-production ``--authorized-env`` label, and always refuses
+    endpoints whose hostname looks like a production environment.
+    """
+    if config.fault_plan is None or config.replay_path is not None:
+        return
+    if not config.allow_live_faults or not config.authorized_env:
+        raise LiveFaultAuthorizationError(
+            "SECURITY: live fault injection against --target requires explicit authorization. "
+            "Prefer offline --replay; for an approved test environment, pass "
+            "--allow-live-faults --authorized-env <test-env-name>."
+        )
+    if _PROD_TOKEN.search(config.authorized_env):
+        raise LiveFaultAuthorizationError(
+            f"SECURITY: --authorized-env {config.authorized_env!r} looks like a production "
+            "environment. Live fault injection is permitted only in approved test environments."
+        )
+    if config.transport == "http":
+        host = urlsplit(config.target).hostname or ""
+        if _PROD_TOKEN.search(host):
+            raise LiveFaultAuthorizationError(
+                f"SECURITY: refusing live fault injection against production-like host {host!r}."
+            )
+
+
 def serve(config: ProxyTargetConfig, ledger_path: Path) -> int:
     """Serve until the client disconnects. Returns 1 if any event could not be written.
 
-    Raises ``CassetteError`` before anything is served if a cassette cannot be used.
+    Raises ``CassetteError`` or ``LiveFaultAuthorizationError`` before anything is served.
     """
+    validate_live_fault_authorization(config)
     plan = config.fault_plan
     replay = recorder = None
     if config.replay_path:
