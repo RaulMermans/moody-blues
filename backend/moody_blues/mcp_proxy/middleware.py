@@ -20,7 +20,7 @@ from pydantic import JsonValue
 from pydantic_core import to_jsonable_python
 
 from moody_blues.contracts.mcp_proxy import ObservedToolCall, ObservedToolSchema
-from moody_blues.mcp_proxy.cassette import CassetteRecorder, ReplayNote, take_note
+from moody_blues.mcp_proxy.cassette import CassetteRecorder, ReplayNote, take_replay_meta
 from moody_blues.mcp_proxy.chaos import CallTrace, FaultInjector, error_text
 from moody_blues.mcp_proxy.ledger import LedgerWriter
 from moody_blues.mcp_proxy.redaction import cap_depth
@@ -98,12 +98,13 @@ class ObservationMiddleware(Middleware):
         actual = CallTrace()
         replaying = self._ledger.config.replay_path is not None
         note: ReplayNote | None = None
+        replayed_upstream_error = False
 
         async def upstream() -> ToolResult:
-            nonlocal note
+            nonlocal note, replayed_upstream_error
             result = await call_next(context)
             if replaying:
-                result, note = take_note(result)
+                result, note, replayed_upstream_error = take_replay_meta(result)
             return result
 
         def record(result: ToolResult | None, error: str | None) -> None:
@@ -136,6 +137,7 @@ class ObservationMiddleware(Middleware):
                     injected_canary=actual.canary,
                     replay_match_kind=match,
                     replay_invalid_arguments=note == "invalid_arguments",
+                    replay_upstream_error=replayed_upstream_error,
                 )
             )
 
@@ -159,6 +161,8 @@ class ObservationMiddleware(Middleware):
                 )
         except BaseException as exc:  # cancellation too: the call may have been applied upstream
             record(None, f"{type(exc).__name__}: {exc}")
+            if self._recorder and actual.upstream_executed:
+                self._recorder.failed(name, given, exc)
             raise
         record(result, error_text(result) if result.is_error else None)
         if self._recorder:

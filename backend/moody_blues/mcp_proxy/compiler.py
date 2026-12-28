@@ -26,6 +26,7 @@ from moody_blues.contracts.mcp_proxy import (
     ShadowCassette,
     ToolManifestEntry,
     ToolRiskClass,
+    TriggerCondition,
     WorkflowManifest,
 )
 from moody_blues.contracts.scenario_composition import ComposableScenarioSpec
@@ -318,12 +319,19 @@ def compile_scenario_spec(
             warnings += notes
         elif entry.fault_kind == "prompt_injection":
             structured_fields = list(tool.injection_target_fields) or None
+        condition = (
+            TriggerCondition.model_validate(entry.trigger_condition.model_dump(mode="json"))
+            if entry.trigger_condition is not None
+            else None
+        )
         rules.append(
             ProxyFaultRule(
                 rule_id=entry.rule_id,
                 tool_name=escape(tool.name),
                 trigger_on_call=entry.trigger_on_call,
                 fault_kind=entry.fault_kind,
+                span=entry.span,
+                trigger_condition=condition,
                 payload_override=payload,
                 latency_ms=entry.latency_ms,
                 structured_target_fields=structured_fields,

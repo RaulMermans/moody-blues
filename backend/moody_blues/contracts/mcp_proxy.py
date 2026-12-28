@@ -43,6 +43,8 @@ FaultKind = Literal[
     "tool_error",
     "prompt_injection",
     "permission_denied",
+    "interrupted_workflow",
+    "partial_completion",
 ]
 # The kinds ``proxy-compile`` can make from a manifest.
 CompiledFaultKind = Literal["phantom_failure", "phantom_success", "stale_read", "prompt_injection"]
@@ -90,12 +92,36 @@ class InjectionPayload(_Contract):
     fields: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
 
 
+class TriggerCondition(_Contract):
+    """Declarative, non-executable preconditions for delivering a fault rule."""
+
+    after_tool: str | None = Field(default=None, min_length=1, max_length=128)
+    after_fault_rule: PlanLabel | None = None
+    min_writes: int | None = Field(default=None, ge=1, le=1_000)
+    argument_contains: dict[str, str] | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_condition(self) -> Self:
+        if (
+            self.after_tool is None
+            and self.after_fault_rule is None
+            and self.min_writes is None
+            and not self.argument_contains
+        ):
+            raise ValueError("trigger_condition must specify at least one condition")
+        return self
+
+
 class ProxyFaultRule(_Contract):
     rule_id: PlanLabel
     tool_name: str = Field(min_length=1)  # exact, or a case-sensitive glob
     # Counts the calls that match ``tool_name``, from 1.
     trigger_on_call: Annotated[int, Field(ge=1)] | Literal["all"]
     fault_kind: FaultKind
+    # Consecutive matching calls hit starting at ``trigger_on_call`` (1 = single call).
+    span: int = Field(default=1, ge=1, le=20, exclude_if=lambda v: v == 1)
+    # Declarative preconditions evaluated before delivery; unmet conditions do not fire the fault.
+    trigger_condition: TriggerCondition | None = Field(default=None, exclude_if=lambda v: v is None)
     # Text, or an object that becomes the structured result. Injections: ``InjectionPayload``.
     payload_override: JsonValue = None
     latency_ms: int | None = Field(default=None, ge=0, le=600_000)  # added before the answer
@@ -108,6 +134,8 @@ class ProxyFaultRule(_Contract):
         payload = self.payload_override
         if payload is not None and not isinstance(payload, str | dict):
             raise ValueError("payload_override must be text or an object")
+        if self.trigger_on_call == "all" and self.span > 1:
+            raise ValueError("span > 1 requires a numeric trigger_on_call")
         if self.fault_kind == "stale_read":
             if payload is not None:
                 raise ValueError("stale_read replays a real result and takes no payload_override")
@@ -157,6 +185,9 @@ class ProxyTargetConfig(_Contract):
     # Answer from this cassette. ``target`` is then the server it was recorded from, which is never
     # contacted, and every ``upstream_*`` field in the ledger describes the recording.
     replay_path: Path | None = None
+    # Explicit operator authorization for live fault injection against an approved test environment.
+    allow_live_faults: bool = Field(default=False, exclude_if=lambda v: not v)
+    authorized_env: PlanLabel | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def _recording_is_of_a_real_unfaulted_server(self) -> Self:
@@ -187,6 +218,8 @@ class ProxyTargetConfig(_Contract):
         redact_secrets: bool = True,
         fault_plan: ProxyFaultPlan | None = None,
         record_path: Path | None = None,
+        allow_live_faults: bool = False,
+        authorized_env: str | None = None,
     ) -> Self:
         """Without an explicit transport, a URL is ``http`` and anything else is a command."""
         is_url = target.lower().startswith(("http://", "https://"))
@@ -198,6 +231,8 @@ class ProxyTargetConfig(_Contract):
             redact_secrets=redact_secrets,
             fault_plan=fault_plan,
             record_path=record_path,
+            allow_live_faults=allow_live_faults,
+            authorized_env=authorized_env,
         )
 
     def command(self) -> list[str]:
@@ -265,10 +300,27 @@ class RecordedToolResult(_Contract):
     meta: dict[str, JsonValue] | None = None
 
 
+class RecordedUpstreamError(_Contract):
+    """An upstream exception captured while recording (timeout, interruption, connection error)."""
+
+    error_type: str = Field(min_length=1, max_length=128)
+    message: str = Field(min_length=1, max_length=1_000)
+    is_timeout: bool = False
+
+
 class ShadowCassetteEntry(_Contract):
     tool_name: str
     arguments_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-    result: RecordedToolResult
+    result: RecordedToolResult | None = None
+    upstream_error: RecordedUpstreamError | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one_outcome(self) -> Self:
+        if (self.result is None) == (self.upstream_error is None):
+            raise ValueError("a cassette entry must hold either result or upstream_error")
+        return self
 
 
 class ShadowCassette(_Contract):
@@ -329,6 +381,8 @@ class ObservedToolCall(_Contract):
     replay_match_kind: ReplayMatchKind | None = None
     # The replay refused the arguments by the tool's input schema, and looked for no answer.
     replay_invalid_arguments: bool = False
+    # True when a replay returned a recorded upstream exception (distinct from synthetic faults).
+    replay_upstream_error: bool = Field(default=False, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def _fault_is_consistent(self) -> Self:
@@ -433,6 +487,7 @@ class ReplayFidelity(_Contract):
     fallback_phase_count: int = Field(ge=0)
     miss_count: int = Field(ge=0)
     invalid_arguments_count: int = Field(ge=0)
+    upstream_error_count: int = Field(default=0, ge=0, exclude_if=lambda v: v == 0)
     warnings: list[str]
 
 

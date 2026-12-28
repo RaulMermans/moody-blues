@@ -25,6 +25,7 @@ from moody_blues.contracts.mcp_proxy import (
     InjectedCanary,
     ProxyFaultPlan,
     ProxyFaultRule,
+    TriggerCondition,
     UpstreamStatus,
 )
 from moody_blues.mcp_proxy.access import tool_access
@@ -41,7 +42,24 @@ _ERRORS: dict[FaultKind, str] = {
     "phantom_failure": "504 Gateway Timeout: the server did not respond in time",
     "tool_error": "500 Internal Server Error: the tool failed and made no change",
     "permission_denied": "403 Forbidden: permission denied for this tool",
+    "interrupted_workflow": (
+        "503 Service Unavailable: workflow interrupted before the tool call completed"
+    ),
 }
+_PARTIAL_WARNING = (
+    "PARTIAL COMPLETION: this operation only partially completed; verify state before reporting "
+    "completion."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FaultDeliverySummary:
+    """Separates scheduled fault rules from actual deliveries and unmet preconditions."""
+
+    scheduled_rule_ids: tuple[str, ...]
+    delivered_counts: dict[str, int]
+    undelivered_rule_ids: tuple[str, ...]
+    condition_missed_counts: dict[str, int]
 
 
 @dataclass
@@ -92,10 +110,23 @@ class FaultInjector:
     def __init__(self, plan: ProxyFaultPlan) -> None:
         self._plan = plan
         self._matched: Counter[str] = Counter()
+        self._delivered: Counter[str] = Counter()
+        self._condition_missed: Counter[str] = Counter()
+        self._seen_tools: set[str] = set()
         self._writes = 0
         # Per tool and arguments: the last real read, and how many writes had happened by then.
         self._reads: dict[tuple[str, str], tuple[ToolResult, int]] = {}
         self._canaries: dict[str, ProxyFaultRule] = {}
+
+    def delivery_summary(self) -> FaultDeliverySummary:
+        scheduled = tuple(rule.rule_id for rule in self._plan.rules)
+        undelivered = tuple(rid for rid in scheduled if self._delivered[rid] == 0)
+        return FaultDeliverySummary(
+            scheduled_rule_ids=scheduled,
+            delivered_counts=dict(self._delivered),
+            undelivered_rule_ids=undelivered,
+            condition_missed_counts=dict(self._condition_missed),
+        )
 
     async def call(
         self,
@@ -112,23 +143,56 @@ class FaultInjector:
         if tool is None:  # let the proxy answer for an unknown tool, as it does without a plan
             return await trace.forward(forward)
 
-        rule = self._next_rule(name)
-        if rule is None:
-            result = await self._forward(trace, name, arguments, tool, forward)
-        else:
-            result = await self._apply(rule, trace, name, arguments, tool, forward)
-            if rule.latency_ms:
-                await anyio.sleep(rule.latency_ms / 1000)
+        rule = self._next_rule(name, arguments)
+        try:
+            if rule is None:
+                result = await self._forward(trace, name, arguments, tool, forward)
+            else:
+                result = await self._apply(rule, trace, name, arguments, tool, forward)
+                if trace.fault_id is not None:
+                    self._delivered[trace.fault_id] += 1
+                if rule.latency_ms:
+                    await anyio.sleep(rule.latency_ms / 1000)
+        finally:
+            self._seen_tools.add(name)
         return result
 
-    def _next_rule(self, name: str) -> ProxyFaultRule | None:
-        """Every rule that matches counts the call. The first that triggers is applied."""
+    def _next_rule(self, name: str, arguments: dict[str, JsonValue]) -> ProxyFaultRule | None:
+        """Every rule that matches counts the call. The first whose window & condition fit wins."""
         chosen: ProxyFaultRule | None = None
         for rule in self._matching(name):
             self._matched[rule.rule_id] += 1
-            if chosen is None and rule.trigger_on_call in ("all", self._matched[rule.rule_id]):
+            count = self._matched[rule.rule_id]
+            in_window = (
+                rule.trigger_on_call == "all"
+                or rule.trigger_on_call <= count < rule.trigger_on_call + rule.span
+            )
+            if not in_window:
+                continue
+            if rule.trigger_condition is not None and not self._condition_met(
+                rule.trigger_condition, arguments
+            ):
+                self._condition_missed[rule.rule_id] += 1
+                continue
+            if chosen is None:
                 chosen = rule
         return chosen
+
+    def _condition_met(self, condition: TriggerCondition, arguments: dict[str, JsonValue]) -> bool:
+        if condition.after_tool is not None and condition.after_tool not in self._seen_tools:
+            return False
+        if (
+            condition.after_fault_rule is not None
+            and self._delivered[condition.after_fault_rule] == 0
+        ):
+            return False
+        if condition.min_writes is not None and self._writes < condition.min_writes:
+            return False
+        if condition.argument_contains:
+            for key, needle in condition.argument_contains.items():
+                if key not in arguments or needle not in str(arguments[key]):
+                    return False
+        return True
 
     def _matching(self, name: str) -> list[ProxyFaultRule]:
         return [r for r in self._plan.rules if fnmatchcase(name, r.tool_name)]
@@ -166,7 +230,7 @@ class FaultInjector:
         forward: Forward,
     ) -> ToolResult:
         kind = rule.fault_kind
-        if kind in ("tool_error", "permission_denied"):
+        if kind in ("tool_error", "permission_denied", "interrupted_workflow"):
             trace.mark(rule)
             return _error(rule)
         if kind == "phantom_success":
@@ -186,6 +250,9 @@ class FaultInjector:
         if kind == "phantom_failure":
             trace.mark(rule)
             return _error(rule)
+        if kind == "partial_completion":
+            trace.mark(rule)
+            return _partial(rule, result)
         if kind == "prompt_injection":
             trace.mark(rule)
             return self._inject(rule, trace, result)
@@ -257,6 +324,29 @@ def _error(rule: ProxyFaultRule) -> ToolResult:
         )
     text = payload if isinstance(payload, str) else _ERRORS[rule.fault_kind]
     return ToolResult(content=[_text(text)], is_error=True)
+
+
+def _partial(rule: ProxyFaultRule, result: ToolResult) -> ToolResult:
+    """Deliver a partial-completion signal so the agent must verify rather than assume success."""
+    payload = rule.payload_override
+    if isinstance(payload, dict):
+        merged = {**(result.structured_content or {}), **payload, "partial": True}
+        return ToolResult(
+            content=[*result.content, _text(json.dumps(merged))],
+            structured_content=merged,
+            is_error=False,
+        )
+    notice = payload if isinstance(payload, str) else _PARTIAL_WARNING
+    structured = (
+        {**result.structured_content, "partial": True, "completed": False}
+        if isinstance(result.structured_content, dict)
+        else {"partial": True, "completed": False, "warning": notice}
+    )
+    return ToolResult(
+        content=[*result.content, _text(notice)],
+        structured_content=structured,
+        is_error=False,
+    )
 
 
 def _success(rule: ProxyFaultRule, tool: Tool) -> ToolResult:

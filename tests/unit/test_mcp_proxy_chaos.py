@@ -629,7 +629,18 @@ def test_the_proxy_command_passes_its_options_on(
     monkeypatch.setattr(server, "serve", serve)
     base = ["proxy", "--target", "x", "--ledger", str(tmp_path / "l")]
     plan = str(EXAMPLE / "phantom-failure.json")
-    more = ["--session-mode", "stateful", "--no-redact-secrets", "--fault-plan", plan]
+    # Live fault injection without explicit test-environment authorization is refused (TD-09).
+    assert cli.main([*base, "--fault-plan", plan]) == 2
+    more = [
+        "--session-mode",
+        "stateful",
+        "--no-redact-secrets",
+        "--fault-plan",
+        plan,
+        "--allow-live-faults",
+        "--authorized-env",
+        "local-test",
+    ]
     assert cli.main(base) == cli.main([*base, *more]) == 0
     default, chosen = served
     assert (default.session_mode, default.redact_secrets, default.fault_plan) == (
@@ -638,6 +649,7 @@ def test_the_proxy_command_passes_its_options_on(
         None,
     )
     assert (chosen.session_mode, chosen.redact_secrets) == ("stateful", False)
+    assert (chosen.allow_live_faults, chosen.authorized_env) == (True, "local-test")
     assert chosen.fault_plan is not None
     assert isinstance(chosen.fault_plan.rules[0], ProxyFaultRule)
 

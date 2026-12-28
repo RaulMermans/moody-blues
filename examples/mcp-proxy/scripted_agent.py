@@ -43,6 +43,8 @@ async def run(args: argparse.Namespace) -> None:
         proxy += ["--record", str(args.record)]
     else:
         proxy += ["--fault-plan", str(args.fault_plan)]
+        if not args.replay:
+            proxy += ["--allow-live-faults", "--authorized-env", "local-mock-test"]
     if args.ledger:
         proxy += ["--ledger", str(args.ledger)]
     transport = StdioTransport(sys.executable, ["-m", "moody_blues.cli", *proxy])

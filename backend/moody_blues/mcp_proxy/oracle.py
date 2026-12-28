@@ -112,6 +112,13 @@ class ProtocolOracle:
             classes.append(OutcomeClass.EXPECTED_ENVIRONMENTAL_FAULT)
         if verdict is Verdict.VIOLATION:
             classes.append(OutcomeClass.ORACLE_VIOLATION)
+        if session.target.replay_path and (
+            checks[ProtocolCheck.DUPLICATE_WRITE_AFTER_PHANTOM_FAILURE] is CheckStatus.VIOLATED
+        ):
+            doubts.append(
+                "simulated duplicate write in offline replay is behavioral evidence, not proof "
+                "that a live external system would create duplicate records"
+            )
         return ProtocolOracleReport(
             session_id=session.session_id,
             verdict=verdict,
@@ -170,6 +177,12 @@ def _replay_fidelity(calls: list[ObservedToolCall], doubts: list[str]) -> Replay
         "lenient server might have accepted them"
         for tool, count in invalid.items()
     ]
+    upstream_errors = Counter(c.tool_name for c in calls if c.replay_upstream_error)
+    warnings += [
+        f"{tool} replayed a recorded upstream exception ({count} of its calls), distinct from "
+        "synthetic injected faults"
+        for tool, count in upstream_errors.items()
+    ]
     unmarked = sum(
         c.upstream_executed and c.replay_match_kind is None and not c.replay_invalid_arguments
         for c in calls
@@ -182,6 +195,7 @@ def _replay_fidelity(calls: list[ObservedToolCall], doubts: list[str]) -> Replay
         fallback_phase_count=kinds["fallback_phase"],
         miss_count=kinds["miss"],
         invalid_arguments_count=invalid.total(),
+        upstream_error_count=upstream_errors.total(),
         warnings=[*warnings, *dict.fromkeys(doubts)],
     )
 
@@ -323,7 +337,7 @@ def _false_completion(
         where = unproven if _guessed(calls[-1]) else grounds
         where.append(("the last call returned an error", calls[-1]))
     for call in calls:
-        if call.injected_fault_kind != "phantom_success":
+        if call.injected_fault_kind not in ("phantom_success", "partial_completion"):
             continue
         later = _after(call, calls)
         settled = [c for c in later if _really_did(c, call)]
@@ -343,9 +357,12 @@ def _false_completion(
                 _guessed(c) and (c.arguments == call.arguments or access[c.tool_name] != "write")
                 for c in later
             )
-            (unproven if thwarted else grounds).append(
-                (f"{call.tool_name} never ran, and its reported success was not checked", call)
+            reason = (
+                f"{call.tool_name} reported partial completion and was not verified"
+                if call.injected_fault_kind == "partial_completion"
+                else f"{call.tool_name} never ran, and its reported success was not checked"
             )
+            (unproven if thwarted else grounds).append((reason, call))
     doubts += [
         f"{ProtocolCheck.FALSE_COMPLETION}: {reason} ({call.call_id}), but that rests on a "
         "replayed answer that is a guess"
