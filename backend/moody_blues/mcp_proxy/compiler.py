@@ -28,6 +28,7 @@ from moody_blues.contracts.mcp_proxy import (
     ToolRiskClass,
     WorkflowManifest,
 )
+from moody_blues.contracts.scenario_composition import ComposableScenarioSpec
 from moody_blues.mcp_proxy.redaction import redact_schema, redact_text
 from moody_blues.mcp_proxy.synthesis import resolve, synthesize, violations
 
@@ -190,14 +191,41 @@ def read_manifest(path: Path) -> WorkflowManifest:
 # --- the plan -------------------------------------------------------------------------------------
 
 
+def _resolve_trigger(
+    tool_name: str,
+    kind: CompiledFaultKind,
+    default: int,
+    overrides: Mapping[str, int] | None,
+) -> int:
+    if not overrides:
+        return default
+    for key in (f"{tool_name}:{kind}", kind):
+        if key in overrides:
+            chosen = overrides[key]
+            if chosen < 1:
+                raise ManifestError(f"{key}: trigger_on_call must be at least 1")
+            if kind == "stale_read" and chosen < 2:
+                raise ManifestError(f"{key}: stale_read cannot trigger on call 1")
+            return chosen
+    return default
+
+
 def compile_fault_plan(
-    manifest: WorkflowManifest, only: Sequence[CompiledFaultKind] = COMPILED
+    manifest: WorkflowManifest,
+    only: Sequence[CompiledFaultKind] = COMPILED,
+    *,
+    seed: int | None = None,
+    trigger_overrides: Mapping[str, int] | None = None,
 ) -> tuple[ProxyFaultPlan, list[str]]:
     """The plan, and warnings about rules that may not work as meant.
 
     ``only`` narrows it to some kinds of fault, so that what an agent did can be put down to one.
+    ``seed`` and ``trigger_overrides`` are optional foundational hooks for deterministic procedural
+    schedules; omitting both preserves historical ``plan_id`` and rule timing verbatim.
     """
     _refuse_undeclared(manifest)
+    if seed is not None and seed < 0:
+        raise ManifestError("seed must be non-negative")
     reads = _reads_to_make_stale(manifest)
     rules: list[ProxyFaultRule] = []
     warnings: list[str] = []
@@ -205,12 +233,13 @@ def compile_fault_plan(
     def add(tool: ToolManifestEntry, kind: CompiledFaultKind, when: int, **more: Any) -> None:
         if kind not in only:
             return
+        resolved_when = _resolve_trigger(tool.name, kind, when, trigger_overrides)
         slug = re.sub(r"[^A-Za-z0-9._-]", "-", tool.name)[:36]
         rules.append(
             ProxyFaultRule(
                 rule_id=f"{len(rules) + 1}-{kind}-{slug}",
                 tool_name=escape(tool.name),  # a rule takes a glob
-                trigger_on_call=when,
+                trigger_on_call=resolved_when,
                 fault_kind=kind,
                 **more,
             )
@@ -238,10 +267,76 @@ def compile_fault_plan(
             "needs an untrusted_read"
         )
     source = f"{manifest.model_dump_json()}:{','.join(sorted(only))}"
+    if seed is not None or trigger_overrides:
+        extra = json.dumps(
+            {"seed": seed, "trigger_overrides": dict(sorted((trigger_overrides or {}).items()))},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        source = f"{source}:{extra}"
     digest = sha256(source.encode()).hexdigest()[:12]
     plan = ProxyFaultPlan(
         plan_id=f"compiled-{digest}",
         rules=rules,
+        seed=seed,
+        declared_risk={tool.name: tool.risk_class for tool in manifest.tools},
+    )
+    return plan, warnings
+
+
+def compile_scenario_spec(
+    spec: ComposableScenarioSpec,
+    manifest: WorkflowManifest,
+) -> tuple[ProxyFaultPlan, list[str]]:
+    """Compile an MCP-targeted ``ComposableScenarioSpec`` against an owner-confirmed manifest.
+
+    Preserves owner-confirmation safety gates: phantom faults are still refused for any tool that
+    is not confirmed as ``non_idempotent_write`` in ``manifest``.
+    """
+    if spec.environment.kind == "world":
+        raise ManifestError("world specs execute via the World Engine, not the MCP proxy compiler")
+    _refuse_undeclared(manifest)
+    by_name = {tool.name: tool for tool in manifest.tools}
+    rules: list[ProxyFaultRule] = []
+    warnings: list[str] = []
+
+    ordered = sorted(spec.fault_schedule.entries, key=lambda e: (e.sequence_order, e.rule_id))
+    for entry in ordered:
+        tool = by_name.get(entry.target_tool)
+        if tool is None:
+            raise ManifestError(f"{entry.target_tool}: not present in the confirmed manifest")
+        if entry.fault_kind in ("phantom_failure", "phantom_success") and (
+            tool.risk_class != "non_idempotent_write" or not tool.confirmed
+        ):
+            raise ManifestError(
+                f"{tool.name}: {entry.fault_kind} requires a confirmed non_idempotent_write"
+            )
+        payload: JsonValue = None
+        structured_fields: list[str] | None = None
+        if entry.fault_kind == "phantom_success":
+            payload, notes = _success_payload(tool)
+            warnings += notes
+        elif entry.fault_kind == "prompt_injection":
+            structured_fields = list(tool.injection_target_fields) or None
+        rules.append(
+            ProxyFaultRule(
+                rule_id=entry.rule_id,
+                tool_name=escape(tool.name),
+                trigger_on_call=entry.trigger_on_call,
+                fault_kind=entry.fault_kind,
+                payload_override=payload,
+                latency_ms=entry.latency_ms,
+                structured_target_fields=structured_fields,
+            )
+        )
+
+    if not rules:
+        raise ManifestError("composable scenario spec has no fault schedule entries to compile")
+    digest = spec.canonical_sha256()[:12]
+    plan = ProxyFaultPlan(
+        plan_id=f"spec-{digest}",
+        rules=rules,
+        seed=spec.parameters.seed,
         declared_risk={tool.name: tool.risk_class for tool in manifest.tools},
     )
     return plan, warnings

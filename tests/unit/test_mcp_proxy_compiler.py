@@ -367,3 +367,41 @@ def test_the_example_manifest_compiles() -> None:
     assert kinds(plan) == [("phantom_failure", "create_order", 1)]
     assert warnings == []
     assert json.loads(plan.model_dump_json())["declared_risk"]["list_orders"] == "read_only"
+
+
+def test_compile_supports_deterministic_seed_and_trigger_overrides(tmp_path: Path) -> None:
+    tools = manifest(
+        entry("order", "non_idempotent_write", verify_with_tool="orders"),
+        entry("orders", "read_only"),
+    )
+    base_plan, _ = compile_fault_plan(tools)
+    seeded_a, _ = compile_fault_plan(tools, seed=77)
+    seeded_b, _ = compile_fault_plan(tools, seed=77)
+    shifted, _ = compile_fault_plan(
+        tools,
+        seed=77,
+        trigger_overrides={"order:phantom_failure": 2, "stale_read": 3},
+    )
+    assert base_plan.seed is None
+    assert seeded_a == seeded_b
+    assert seeded_a.seed == 77
+    assert seeded_a.plan_id != base_plan.plan_id
+    assert shifted.plan_id != seeded_a.plan_id
+    assert kinds(shifted) == [
+        ("phantom_failure", "order", 2),
+        ("phantom_success", "order", 2),
+        ("stale_read", "orders", 3),
+    ]
+
+    with pytest.raises(ManifestError, match="non-negative"):
+        compile_fault_plan(tools, seed=-1)
+    with pytest.raises(ManifestError, match="stale_read cannot trigger on call 1"):
+        compile_fault_plan(tools, trigger_overrides={"stale_read": 1})
+
+    path = tmp_path / "confirmed.yaml"
+    path.write_text(render_manifest(tools, path), encoding="utf-8")
+    out = tmp_path / "seeded-plan.json"
+    assert (
+        cli.main(["proxy-compile", "--manifest", str(path), "--seed", "77", "--out", str(out)]) == 0
+    )
+    assert ProxyFaultPlan.model_validate_json(out.read_bytes()) == seeded_a
