@@ -9,7 +9,21 @@ from pathlib import Path
 
 from moody_blues.config import Settings
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+
+def _detect_checkout_root() -> Path | None:
+    """Return the repository root when running from a checkout, or ``None`` when installed."""
+    candidate = Path(__file__).resolve().parents[3]
+    if (candidate / "pyproject.toml").is_file() and (
+        candidate / "backend" / "moody_blues"
+    ).is_dir():
+        return candidate
+    return None
+
+
+CHECKOUT_ROOT: Path | None = _detect_checkout_root()
+# Outside a repository checkout (for example, installed from a wheel), default relative paths
+# resolve from the current working directory rather than inside site-packages.
+REPO_ROOT: Path = CHECKOUT_ROOT if CHECKOUT_ROOT is not None else Path.cwd()
 # Where `make quickstart` and `make dev` keep disposable local runs. Git-ignored, never canonical.
 LOCAL_ARTIFACTS = ".moody-local"
 

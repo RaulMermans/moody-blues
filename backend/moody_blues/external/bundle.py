@@ -8,6 +8,7 @@ identifies what ran.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import struct
 import tomllib
@@ -24,7 +25,23 @@ from moody_blues.contracts.adapter import (
 )
 
 SDK_PACKAGE = "moody_blues_sdk"
-SDK_ROOT = Path(__file__).resolve().parents[3] / "sdk" / "python" / SDK_PACKAGE
+
+
+def _default_sdk_root() -> Path:
+    """Prefer the repository checkout SDK, then an installed ``moody-blues-sdk`` package."""
+    checkout = Path(__file__).resolve().parents[3] / "sdk" / "python" / SDK_PACKAGE
+    if checkout.is_dir():
+        return checkout
+    spec = importlib.util.find_spec(SDK_PACKAGE)
+    if spec is not None and spec.submodule_search_locations:
+        for location in spec.submodule_search_locations:
+            candidate = Path(location)
+            if candidate.is_dir():
+                return candidate
+    return checkout
+
+
+SDK_ROOT = _default_sdk_root()
 _ZIP_EPOCH = (2026, 1, 1, 0, 0, 0)
 _SHIPPED_SUFFIXES = frozenset({".py", ".json", ".toml", ".txt"})
 
@@ -108,7 +125,9 @@ def build_bundle(manifest_path: Path) -> AgentBundle:
     if manifest.entrypoint.partition(".")[0].partition(":")[0] != manifest.package:
         raise ManifestError("entrypoint must be inside the declared package")
     if not SDK_ROOT.is_dir():
-        raise ManifestError("the SDK is not beside this installation; run from a checkout")
+        raise ManifestError(
+            "the SDK is not available; install moody-blues-sdk or run from a checkout"
+        )
     package = manifest_path.parent / manifest.package
     if not package.is_dir():
         raise ManifestError(f"package directory {manifest.package} not found beside the manifest")
