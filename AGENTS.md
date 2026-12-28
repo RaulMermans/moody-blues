@@ -10,7 +10,7 @@ covers Next.js API drift; these rules take precedence.)
 |---|---|
 | `backend/moody_blues/api/` | HTTP only: app factory, middleware, error envelopes, routes, DI |
 | `backend/moody_blues/services/` | Business logic independent of HTTP |
-| `backend/moody_blues/contracts/` | Pydantic contracts shared across layers |
+| `backend/moody_blues/contracts/` | Pydantic contracts shared across layers (including `scenario_composition.py` for `moody_blues.scenario_spec.v1`) |
 | `backend/moody_blues/inference/` | Model provider adapters (Vultr, local Ollama) + live smoke checks |
 | `backend/moody_blues/sandbox/` | `SandboxRunner` interface + Docker implementation |
 | `backend/moody_blues/world/` | World Engine: shared store, gateway core and fault boundaries, the explicit plugin registry, `verify_world`, the CRM (store, Oracle, scenarios, reference executors, `crm_plugin.py`) |
@@ -49,6 +49,7 @@ covers Next.js API drift; these rules take precedence.)
 | `frontend/e2e-worlds` | Playwright for both worlds on the real pages; seeds its own evidence; `make worlds-ui` |
 | `frontend/e2e-hosted` | Playwright against a running deployment; starts nothing itself |
 | `infra/vultr/` | Provisioning, host bootstrap, deploy, rollback, Caddy and systemd configuration |
+| `infra/docker/` | Self-hosted container build definitions (`Dockerfile.backend`) |
 | `evidence/live/` | The exact bundle from the hosted live run. Not served publicly; never hand-edited |
 | `evidence/containment/` | The committed containment report, labeled with the host it ran on |
 | `docs/submission/` | Hackathon copy, claim sources, video script, and the tools that build the deck and video |

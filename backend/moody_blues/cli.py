@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -48,9 +49,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from moody_blues import __version__
 from moody_blues.config import Settings
 from moody_blues.contracts.sandbox import SandboxLimits, SandboxRequest
-from moody_blues.explorer.paths import LOCAL_ARTIFACTS, default_artifacts, rehearsal_artifacts
+from moody_blues.explorer.paths import (
+    CHECKOUT_ROOT,
+    LOCAL_ARTIFACTS,
+    REPO_ROOT,
+    default_artifacts,
+    rehearsal_artifacts,
+)
 from moody_blues.inference import smoke as vultr_smoke
 from moody_blues.mcp_proxy import commands as proxy_commands
 from moody_blues.sandbox.base import SandboxError
@@ -62,7 +70,6 @@ if TYPE_CHECKING:
     from moody_blues.experiments.budget import SpendLedger
     from moody_blues.inference.vultr import VultrInferenceClient
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = default_artifacts()
 
 OK, WARN, FAIL = "PASS", "WARN", "FAIL"
@@ -94,6 +101,13 @@ def doctor(settings: Settings) -> int:
     def check(name: str, status: str, detail: str) -> None:
         rows.append((status, name, detail))
 
+    in_checkout = CHECKOUT_ROOT is not None
+    fe = REPO_ROOT / "frontend"
+    pnpm_args = (
+        ["pnpm", "--dir", str(fe), "--version"]
+        if (fe / "package.json").is_file()
+        else ["pnpm", "--version"]
+    )
     py = sys.version_info
     check(
         "python",
@@ -101,9 +115,9 @@ def doctor(settings: Settings) -> int:
         f"{platform.python_version()} (>=3.12 required)",
     )
     for tool, args, required in [
-        ("uv", ["uv", "--version"], True),
-        ("node", ["node", "--version"], True),
-        ("pnpm", ["pnpm", "--version"], True),
+        ("uv", ["uv", "--version"], in_checkout),
+        ("node", ["node", "--version"], in_checkout),
+        ("pnpm", pnpm_args, in_checkout),
         ("docker-cli", ["docker", "--version"], True),
         ("git", ["git", "--version"], False),
     ]:
@@ -111,8 +125,20 @@ def doctor(settings: Settings) -> int:
         check(tool, OK if v else (FAIL if required else WARN), v or "not found on PATH")
 
     node_v = _version(["node", "--version"])
-    if node_v and int(node_v.lstrip("v").split(".")[0]) < 20:
+    if in_checkout and node_v and int(node_v.lstrip("v").split(".")[0]) < 20:
         check("node-version", FAIL, f"{node_v} (>=20 required by Next.js)")
+
+    sdk_spec = importlib.util.find_spec("moody_blues_sdk")
+    sdk_checkout = CHECKOUT_ROOT / "sdk" / "python" / "moody_blues_sdk" if CHECKOUT_ROOT else None
+    if sdk_spec is not None or (sdk_checkout is not None and sdk_checkout.is_dir()):
+        sdk_where = "checkout" if (sdk_checkout and sdk_checkout.is_dir()) else "installed package"
+        check("python-sdk", OK, f"moody_blues_sdk available ({sdk_where})")
+    else:
+        check(
+            "python-sdk",
+            WARN,
+            "moody-blues-sdk not installed; required for external-run / external-preflight",
+        )
 
     runner = DockerSandboxRunner.from_settings(settings)
     try:
@@ -144,14 +170,20 @@ def doctor(settings: Settings) -> int:
     except SandboxError as exc:
         check("docker-daemon", FAIL, exc.detail.message)
 
-    fe = REPO_ROOT / "frontend"
-    check(
-        "frontend-deps",
-        OK if (fe / "node_modules").is_dir() else WARN,
-        "installed" if (fe / "node_modules").is_dir() else "run `make setup`",
-    )
-    pw = _version(["pnpm", "--dir", str(fe), "exec", "playwright", "--version"])
-    check("playwright", OK if pw else WARN, pw or "not installed (`make setup`)")
+    if in_checkout:
+        check(
+            "frontend-deps",
+            OK if (fe / "node_modules").is_dir() else WARN,
+            "installed" if (fe / "node_modules").is_dir() else "run `make setup`",
+        )
+        pw = _version(["pnpm", "--dir", str(fe), "exec", "playwright", "--version"])
+        check("playwright", OK if pw else WARN, pw or "not installed (`make setup`)")
+    else:
+        check(
+            "install-mode",
+            OK,
+            f"installed package ({__version__}); frontend and make targets run from a checkout",
+        )
 
     env_file = REPO_ROOT / ".env"
     check(
@@ -818,6 +850,7 @@ def _proxy_ledger(settings: Settings) -> Path:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="moody-blues")
+    parser.add_argument("--version", action="version", version=f"moody-blues {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
     sub.add_parser("docker-smoke")

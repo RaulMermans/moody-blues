@@ -38,6 +38,9 @@ First version intended for developers beyond the project's author. Release statu
 - `moody-blues proxy-export` bundles a redacted ledger with its verdict, and `proxy-push` sends the bundle over HTTP. Both refuse a cassette and an
   unredacted ledger.
 - `POST /api/mcp-proxy/compile` and `POST /api/mcp-proxy/verify`: the compiler and the protocol oracle, stateless, behind the operator token.
+- Foundational composable scenario contract (`moody_blues.scenario_spec.v1`) in `contracts/scenario_composition.py`, deterministic `derive_deterministic_seed()`, optional `--seed` / `trigger_overrides` in `proxy-compile`, and `compile_scenario_spec()` preserving owner-confirmation gates ([ADR 0022](docs/adr/0022-composable-scenario-foundation.md)).
+- `moody-blues --version` CLI flag, installed-package mode for `moody-blues doctor`, installed `moody-blues-sdk` discovery in `external/bundle.py`, non-root `infra/docker/Dockerfile.backend`, and [developer-alpha release checklist](docs/release/developer-alpha-checklist.md).
+- Canonical [capability registry](docs/architecture/capability-registry.md), [technical debt register](docs/architecture/technical-debt-register.md), [agent integration architecture](docs/architecture/agent-integration-architecture.md), [future evaluation protocol](docs/evaluations/future-evaluation-protocol.md), and [Sprints 26–30 roadmap](docs/architecture/roadmap-sprint-26-30.md).
 
 ### Licensing
 
@@ -61,3 +64,6 @@ First version intended for developers beyond the project's author. Release statu
 - A sandbox that failed to start left no trace in the log (KI-80).
 - `make investigator-preflight`, a free command, wrote into `.artifacts` (KI-84).
 - Stopping `make dev` segfaulted bash on Linux and left a `core` file (KI-83).
+- `moody_blues-0.1.0.tar.gz` sdist bundled the entire repo (37.6 MB); restricted Hatch sdist includes to backend source and metadata (~360 KB).
+- `external/bundle.py` and `explorer/paths.py` required checkout-relative paths and broke outside a git checkout; both now support clean wheel installations.
+- `scripts/check-prereqs.sh` and `moody-blues doctor` ran `pnpm --version` from the repo root, which could fail under corepack when parent directories were unreadable (KI-86).

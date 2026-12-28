@@ -76,6 +76,11 @@ def add_parsers(sub: Any) -> None:
         choices=["phantom_failure", "phantom_success", "stale_read", "prompt_injection"],
         help="compile only this kind of fault; may be repeated (default: all)",
     )
+    pc.add_argument(
+        "--seed",
+        type=int,
+        help="optional non-negative deterministic seed recorded in the compiled plan",
+    )
 
     pv: argparse.ArgumentParser = sub.add_parser(
         "proxy-verify", help="grade an agent's behavior from a proxy ledger"
@@ -253,7 +258,9 @@ def _compile(args: argparse.Namespace) -> int:
     )
 
     try:
-        plan, warnings = compile_fault_plan(read_manifest(args.manifest), args.only or COMPILED)
+        plan, warnings = compile_fault_plan(
+            read_manifest(args.manifest), args.only or COMPILED, seed=args.seed
+        )
         text = plan.model_dump_json(indent=2, exclude_defaults=True) + "\n"
         if args.out:
             args.out.write_text(text, encoding="utf-8")

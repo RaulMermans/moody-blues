@@ -48,7 +48,11 @@ else
 fi
 
 if command -v pnpm >/dev/null 2>&1; then
-  version="$(pnpm --version 2>/dev/null)"
+  if [[ -f frontend/package.json ]]; then
+    version="$(pnpm --dir frontend --version 2>/dev/null || pnpm --version 2>/dev/null)"
+  else
+    version="$(pnpm --version 2>/dev/null)"
+  fi
   if [[ "${version%%.*}" == "$PNPM_MAJOR" ]]; then
     ok pnpm "$version"
   else

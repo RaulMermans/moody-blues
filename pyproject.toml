@@ -25,6 +25,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["backend/moody_blues"]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/backend/moody_blues",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+
 [project.scripts]
 moody-blues = "moody_blues.cli:main"
 

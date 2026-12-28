@@ -1,0 +1,50 @@
+# MOODY BLUES self-hosted backend and CLI image (alpha).
+#
+# Builds the backend (`moody-blues`) and Python SDK (`moody-blues-sdk`) wheels cleanly without
+# shipping frontend assets, test suites, or local evidence into the runtime image.
+#
+# Security defaults:
+# - Runs as unprivileged user (uid 10001).
+# - Binds FastAPI to loopback by default; place behind a TLS reverse proxy for remote access.
+# - Live billable runs are disabled by default (`MOODY_LIVE_RUNS_ENABLED=false`).
+# - Operator routes fail closed (403) until `MOODY_OPERATOR_TOKEN` (>=32 chars) is configured.
+# - Sandbox execution requires explicit Docker socket wiring by the host operator and is never
+#   embedded inside this image.
+
+FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /build
+COPY pyproject.toml README.md LICENSE ./
+COPY backend ./backend
+COPY sdk/python ./sdk/python
+
+RUN python -m pip install --upgrade pip hatchling \
+    && python -m pip wheel --no-deps --wheel-dir /wheels . ./sdk/python
+
+FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    MOODY_ENVIRONMENT=production \
+    MOODY_LIVE_RUNS_ENABLED=false \
+    MOODY_ARTIFACTS_DIR=/var/lib/moody-blues/artifacts
+
+RUN groupadd --gid 10001 moody \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin moody \
+    && mkdir -p /var/lib/moody-blues/artifacts \
+    && chown -R 10001:10001 /var/lib/moody-blues
+
+COPY --from=builder /wheels /tmp/wheels
+RUN python -m pip install /tmp/wheels/*.whl \
+    && rm -rf /tmp/wheels
+
+USER 10001:10001
+WORKDIR /var/lib/moody-blues
+
+EXPOSE 8000
+ENTRYPOINT ["moody-blues"]
+CMD ["--help"]
