@@ -63,6 +63,7 @@ from moody_blues.inference import smoke as vultr_smoke
 from moody_blues.mcp_proxy import commands as proxy_commands
 from moody_blues.sandbox.base import SandboxError
 from moody_blues.sandbox.docker_runner import DockerSandboxRunner
+from moody_blues.scenarios import commands as scenario_commands
 
 if TYPE_CHECKING:
     from moody_blues.contracts.agent import AgentBudget, AgentRunReport, TokenTotals
@@ -992,6 +993,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rp.add_argument("--runs", type=int, default=5)
     rp.add_argument("--confirm-billable", action="store_true")
     proxy_commands.add_parsers(sub)
+    scenario_commands.add_parsers(sub)
     args = parser.parse_args(argv)
     color = sys.stdout.isatty() and not getattr(args, "no_color", False)
 
@@ -1041,6 +1043,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _bench(settings, args)
         case command if command in proxy_commands.COMMANDS:
             return proxy_commands.run(args, lambda: _proxy_ledger(settings))
+        case command if command in scenario_commands.COMMANDS:
+            return scenario_commands.run(args)
         case "live-budget":
             return live_budget(settings, args.import_report)
         case "investigator-preflight" | "investigator-demo" | "investigator-live":
