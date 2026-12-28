@@ -537,3 +537,9 @@ Run against `~/Desktop/GitHub/Moody-Blues`, the CI's gitleaks command read 28 of
 evicted iCloud objects (KI-34), left a `core` file in the checkout, and gitleaks printed `no leaks found`. A path Docker Desktop does not share,
 such as `/private/tmp`, mounts empty and gives `0 commits scanned` the same way. Found in Sprint 20.5. Workaround: scan a clone outside iCloud
 under `/Users`, and check that the commit count matches `git rev-list --no-merges --count HEAD` before trusting the result. CI is not affected.
+
+### KI-86: `pnpm --version` from the repo root can fail under corepack
+
+`scripts/check-prereqs.sh` and `moody-blues doctor` previously ran `pnpm --version` in the repository root, where no `package.json` exists.
+Corepack then walked up parent directories looking for `package.json`, failing with `EPERM` in restricted environments or reading an unrelated
+parent `packageManager` field. Fixed in Sprint 25: both now run `pnpm --dir frontend --version` whenever `frontend/package.json` is present.

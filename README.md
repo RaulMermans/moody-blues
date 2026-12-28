@@ -66,11 +66,13 @@ The Oracle never sees what the agent was told. The agent never touches state, th
 
 | Capability | State |
 |:---|:---|
-| Controlled fault injection: phantom failure, phantom success, stale read | ✅ Supported |
-| Independent Oracle verdicts from committed state | ✅ Supported |
-| Hash-chained evidence, and a command that checks it | ✅ Supported |
+| Controlled fault injection in synthetic worlds: phantom failure, phantom success, stale read | ✅ Supported |
+| Independent Truth Oracle verdicts from committed state | ✅ Supported |
+| Hash-chained evidence, and a command that checks it (`evidence-verify`) | ✅ Supported |
 | CRM World and Job Queue World, both synthetic | ✅ Supported |
-| Python agents through the SDK, in a local Docker sandbox | ✅ Supported |
+| Python agents through the SDK (`mb-agent/1`), in a local Docker sandbox | ✅ Supported |
+| Framework-neutral MCP proxy (`proxy*`): record, offline replay, 6 faults, `ProtocolOracle`, `moody_blues.proxy_evidence.v1` | ✅ Supported (Alpha) |
+| Composable scenario contract (`moody_blues.scenario_spec.v1`) | 🧪 Foundational (Alpha) |
 | Local model inference through Ollama | 🧪 Experimental |
 | AI-assisted investigation (the Investigator) | 🧪 Experimental: [no advantage shown](docs/evaluation-and-limitations.md) |
 
@@ -135,8 +137,10 @@ class MyAgent(AgentAdapter):
 ```
 
 Then follow [Connect your agent](docs/external-agents/quickstart.md) and the [SDK reference](docs/sdk-reference.md).
-Agents connect through the SDK and the command line, not through the website. Other frameworks and languages are not
-supported.
+Agents connect through the SDK or the [MCP proxy](docs/architecture/mcp-proxy.md) on the command line, not through the
+website. For non-Python or arbitrary MCP-compatible agents, use `moody-blues proxy` with offline shadow replay
+([agent integration architecture](docs/architecture/agent-integration-architecture.md)); note that the proxy's
+`ProtocolOracle` grades observed protocol behavior and never proves external business state completion.
 
 ## Worlds and faults
 
