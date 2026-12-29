@@ -106,6 +106,12 @@ def add_parsers(sub: Any) -> None:
     pe.add_argument("--ledger", type=Path, required=True)
     pe.add_argument("--claim", help="the agent's final message; only its hash is kept")
     pe.add_argument("--session", help="session id (default: the latest in the ledger)")
+    pe.add_argument(
+        "--schema-version",
+        choices=["1", "2", "auto"],
+        default="auto",
+        help="bundle schema version: 1 (strict v1), 2 (v2 extensions), or auto (default)",
+    )
     pe.add_argument("--out", type=Path, help="write the bundle here instead of stdout")
 
     pp: argparse.ArgumentParser = sub.add_parser(
@@ -343,13 +349,25 @@ def _verify(args: argparse.Namespace) -> int:
 def _export(args: argparse.Namespace) -> int:
     """0 whatever the verdict is: exporting a violation is a success."""
     from moody_blues.mcp_proxy.access import replace_owner_only
-    from moody_blues.mcp_proxy.bridge import BridgeError, build_bundle, read_exportable
+    from moody_blues.mcp_proxy.bridge import (
+        BridgeError,
+        build_auto_bundle,
+        build_bundle,
+        build_bundle_v2,
+        read_exportable,
+    )
 
     try:
         session = _choose(args, read_exportable(args.ledger))
         if session is None:
             return 2
-        bundle = build_bundle(session, args.claim)
+        version = getattr(args, "schema_version", "auto")
+        if version == "1":
+            bundle = build_bundle(session, args.claim)
+        elif version == "2":
+            bundle = build_bundle_v2(session, args.claim)
+        else:
+            bundle = build_auto_bundle(session, args.claim)
         text = bundle.model_dump_json(indent=2) + "\n"
         if args.out:
             # Redaction is only pattern matching, so this file is private too.
@@ -361,7 +379,11 @@ def _export(args: argparse.Namespace) -> int:
         return 2
     fidelity = bundle.verdict.replay_fidelity
     doubts = f", {len(fidelity.warnings)} replay fidelity warnings" if fidelity else ""
-    _say(args, f"{bundle.bundle_id}: {bundle.execution_mode}, {bundle.verdict.verdict}{doubts}")
+    _say(
+        args,
+        f"{bundle.bundle_id} ({bundle.schema_version}): {bundle.execution_mode}, "
+        f"{bundle.verdict.verdict}{doubts}",
+    )
     return 0
 
 

@@ -21,8 +21,12 @@ import httpx2
 from pydantic import ValidationError
 
 from moody_blues.contracts.mcp_proxy import (
+    V1_FAULT_KINDS,
+    AnyProxyEvidenceBundle,
     FaultPlanSummary,
+    GeneratedScenarioMetadata,
     ProxyEvidenceBundle,
+    ProxyEvidenceBundleV2,
     ProxySessionLedger,
     ProxyTargetConfig,
 )
@@ -93,9 +97,36 @@ def read_exportable(path: Path) -> list[ProxySessionLedger]:
 # --- the bundle -----------------------------------------------------------------------------------
 
 
+def v1_incompatibilities(session: ProxySessionLedger) -> list[str]:
+    """Reasons why ``session`` cannot serialize as strict ``moody_blues.proxy_evidence.v1``."""
+    reasons: list[str] = []
+    plan = session.target.fault_plan
+    if plan is not None:
+        for rule in plan.rules:
+            if rule.fault_kind not in V1_FAULT_KINDS:
+                reasons.append(
+                    f"fault rule {rule.rule_id!r} uses v2 fault_kind {rule.fault_kind!r}"
+                )
+            if rule.span > 1:
+                reasons.append(f"fault rule {rule.rule_id!r} uses v2 span={rule.span}")
+            if rule.trigger_condition is not None:
+                reasons.append(f"fault rule {rule.rule_id!r} uses v2 trigger_condition")
+    if any(call.replay_upstream_error for call in session.calls):
+        reasons.append("ledger contains replay_upstream_error entries (v2)")
+    return reasons
+
+
 def build_bundle(session: ProxySessionLedger, claim: str | None = None) -> ProxyEvidenceBundle:
+    """Build a strict ``moody_blues.proxy_evidence.v1`` bundle for closed v1 receivers."""
     refuse_raw(session.model_dump(mode="json"))
-    ledger = _portable(session)
+    problems = v1_incompatibilities(session)
+    if problems:
+        raise BridgeError(
+            "session uses v2 features incompatible with strict moody_blues.proxy_evidence.v1 "
+            f"({'; '.join(problems)}); export with schema version 2 "
+            "(build_bundle_v2 / --schema-version 2)"
+        )
+    ledger = _portable(session, strict_v1=True)
     target = ledger.target
     plan = target.fault_plan
     return ProxyEvidenceBundle(
@@ -115,7 +146,47 @@ def build_bundle(session: ProxySessionLedger, claim: str | None = None) -> Proxy
     )
 
 
-def _portable(session: ProxySessionLedger) -> ProxySessionLedger:
+def build_bundle_v2(
+    session: ProxySessionLedger,
+    claim: str | None = None,
+    *,
+    scenario_metadata: GeneratedScenarioMetadata | None = None,
+) -> ProxyEvidenceBundleV2:
+    """Build a ``moody_blues.proxy_evidence.v2`` bundle with v2 fault/replay/scenario metadata."""
+    refuse_raw(session.model_dump(mode="json"))
+    ledger = _portable(session, strict_v1=False)
+    target = ledger.target
+    plan = target.fault_plan
+    return ProxyEvidenceBundleV2(
+        bundle_id=f"mbpe_{uuid4().hex[:16]}",
+        created_at_utc=datetime.now(UTC),
+        execution_mode="replay" if target.replay_path else "live",
+        target_label=str(target.replay_path) if target.replay_path else target.target,
+        fault_plan_summary=plan
+        and FaultPlanSummary(
+            plan_id=plan.plan_id,
+            rule_ids=[rule.rule_id for rule in plan.rules],
+            declared_risk=plan.declared_risk,
+        ),
+        scenario_metadata=scenario_metadata,
+        ledger=ledger,
+        verdict=ProtocolOracle().evaluate(ledger, claim),
+    )
+
+
+def build_auto_bundle(
+    session: ProxySessionLedger,
+    claim: str | None = None,
+    *,
+    scenario_metadata: GeneratedScenarioMetadata | None = None,
+) -> AnyProxyEvidenceBundle:
+    """Emit strict v1 when compatible and no v2 scenario_metadata is attached; otherwise v2."""
+    if scenario_metadata is None and not v1_incompatibilities(session):
+        return build_bundle(session, claim)
+    return build_bundle_v2(session, claim, scenario_metadata=scenario_metadata)
+
+
+def _portable(session: ProxySessionLedger, *, strict_v1: bool = True) -> ProxySessionLedger:
     """Redacted, and without the folders of the machine it was made on."""
     safe = scrubbed(session)
     target = safe.target
@@ -126,6 +197,10 @@ def _portable(session: ProxySessionLedger) -> ProxySessionLedger:
     }
     if target.transport == "stdio":
         changes["target"] = _short_command(target)
+    if strict_v1:
+        # Strict v1 receivers reject allow_live_faults / authorized_env on target.
+        changes["allow_live_faults"] = False
+        changes["authorized_env"] = None
     return safe.model_copy(update={"target": target.model_copy(update=changes)})
 
 
@@ -137,12 +212,21 @@ def _short_command(target: ProxyTargetConfig) -> str:
     return shlex.join(words)
 
 
-def read_bundle(path: Path) -> ProxyEvidenceBundle:
-    """A bundle that is fit to send. It may have been edited since it was exported."""
+def read_bundle(path: Path) -> AnyProxyEvidenceBundle:
+    """A bundle (v1 or v2) that is fit to send. It may have been edited since it was exported."""
     data = path.read_bytes()
-    refuse_raw(_json(data))
+    parsed = _json(data)
+    refuse_raw(parsed)
+    version = (
+        cast("dict[str, object]", parsed).get("schema_version")
+        if isinstance(parsed, dict)
+        else None
+    )
+    model_cls: type[ProxyEvidenceBundle] | type[ProxyEvidenceBundleV2] = (
+        ProxyEvidenceBundleV2 if version == "moody_blues.proxy_evidence.v2" else ProxyEvidenceBundle
+    )
     try:
-        bundle = ProxyEvidenceBundle.model_validate_json(data)
+        bundle: AnyProxyEvidenceBundle = model_cls.model_validate_json(data)
     except ValidationError as exc:
         first = exc.errors()[0]
         where = ".".join(map(str, first["loc"])) or "bundle"
@@ -188,7 +272,7 @@ def read_token(name: str, environ: Mapping[str, str]) -> str:
     return token
 
 
-def request_body(bundle: ProxyEvidenceBundle) -> bytes:
+def request_body(bundle: AnyProxyEvidenceBundle) -> bytes:
     return bundle.model_dump_json().encode()
 
 

@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from moody_blues import __version__
 from moody_blues.config import Settings
+from moody_blues.connectivity import commands as connectivity_commands
 from moody_blues.contracts.sandbox import SandboxLimits, SandboxRequest
 from moody_blues.explorer.paths import (
     CHECKOUT_ROOT,
@@ -994,6 +995,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rp.add_argument("--confirm-billable", action="store_true")
     proxy_commands.add_parsers(sub)
     scenario_commands.add_parsers(sub)
+    connectivity_commands.add_parsers(sub)
     args = parser.parse_args(argv)
     color = sys.stdout.isatty() and not getattr(args, "no_color", False)
 
@@ -1045,6 +1047,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return proxy_commands.run(args, lambda: _proxy_ledger(settings))
         case command if command in scenario_commands.COMMANDS:
             return scenario_commands.run(args)
+        case command if command in connectivity_commands.COMMANDS:
+            return connectivity_commands.run(args)
         case "live-budget":
             return live_budget(settings, args.import_report)
         case "investigator-preflight" | "investigator-demo" | "investigator-live":
