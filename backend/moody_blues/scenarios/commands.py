@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
+from moody_blues.config import Settings
+from moody_blues.connectivity.discovery import (
+    DescriptorValidationError,
+    descriptor_from_mcp_manifest,
+    descriptor_from_world,
+)
+from moody_blues.contracts.connectivity import EnvironmentCapabilityDescriptor
 from moody_blues.contracts.mcp_proxy import WorkflowManifest
 from moody_blues.contracts.scenario_composition import (
     AgentCapabilityProfile,
@@ -15,12 +23,25 @@ from moody_blues.contracts.scenario_composition import (
     EnvironmentSpec,
     ExecutionBoundaries,
 )
+from moody_blues.external.bundle import ManifestError as AgentManifestError
+from moody_blues.external.target import WrongWorldError
+from moody_blues.investigator.preflight import generated_code_runner, run_preflight, sandbox_limits
+from moody_blues.mcp_proxy.cassette import CassetteError, read_cassette
 from moody_blues.mcp_proxy.compiler import ManifestError, read_manifest
+from moody_blues.mcp_proxy.server import LiveFaultAuthorizationError
+from moody_blues.sandbox.session import SessionRunner
 from moody_blues.scenarios.evaluation import run_comparative_evaluation
 from moody_blues.scenarios.generator import GenerationStrategy, GeneratorConfig, generate_scenarios
+from moody_blues.scenarios.mcp_runner import (
+    GeneratedMcpRunEvidence,
+    execute_mcp_spec,
+    parse_agent_command,
+    reproduce_mcp_evidence,
+)
 from moody_blues.scenarios.validator import ScenarioValidationError
 from moody_blues.scenarios.world_adapter import (
     GeneratedRunEvidence,
+    execute_external_world_spec,
     execute_world_spec,
     reproduce_world_evidence,
 )
@@ -39,6 +60,14 @@ def add_parsers(sub: Any) -> None:
     target.add_argument(
         "--manifest", type=Path, help="owner-confirmed MCP workflow manifest for offline replay"
     )
+    target.add_argument(
+        "--descriptor",
+        type=Path,
+        help="EnvironmentCapabilityDescriptor JSON file (generic world or MCP)",
+    )
+    sg.add_argument(
+        "--cassette", type=Path, help="optional cassette for trace-aware MCP generation"
+    )
     sg.add_argument(
         "--strategy",
         choices=("randomized", "combinatorial", "coverage_directed"),
@@ -47,21 +76,54 @@ def add_parsers(sub: Any) -> None:
     sg.add_argument("--seed", type=int, default=0)
     sg.add_argument("--count", type=int, default=8)
     sg.add_argument("--max-complexity", type=int, choices=(1, 2, 3), default=2)
+    sg.add_argument(
+        "--trace-aware",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="use observed traces on descriptor/cassette to prioritize reachable triggers",
+    )
     sg.add_argument("--out", type=Path, help="write GeneratedSuite JSON here instead of stdout")
 
     sr: argparse.ArgumentParser = sub.add_parser(
         "scenario-run",
-        help="validate and execute a ComposableScenarioSpec against a synthetic world (free)",
+        help="validate and execute a ComposableScenarioSpec (world script, external agent, or MCP)",
     )
     sr.add_argument("--spec", type=Path, required=True, help="ComposableScenarioSpec JSON file")
-    sr.add_argument("--executor", required=True, help="reference executor name for that world")
+    sr.add_argument("--executor", help="built-in reference executor name (for synthetic worlds)")
+    sr.add_argument(
+        "--agent",
+        type=Path,
+        help="external agent .agent.toml manifest (mb-agent/1; runs in Docker sandbox only)",
+    )
+    sr.add_argument("--manifest", type=Path, help="owner-confirmed MCP manifest (for MCP specs)")
+    sr.add_argument("--cassette", type=Path, help="offline shadow cassette (for mcp_replay specs)")
+    sr.add_argument("--target", help="live MCP target (requires --allow-live-faults)")
+    sr.add_argument("--allow-live-faults", action="store_true")
+    sr.add_argument("--authorized-env", metavar="ENV")
+    sr.add_argument(
+        "--agent-cmd",
+        help="external MCP consumer command (receives MOODY_PROXY_CMD env var)",
+    )
+    sr.add_argument("--claim", help="optional agent final claim for MCP ProtocolOracle grading")
+    sr.add_argument("--bundle-out", type=Path, help="write exported ProxyEvidenceBundle JSON here")
+    sr.add_argument(
+        "--bundle-schema",
+        choices=("auto", "1", "2"),
+        default="auto",
+        help="schema version for --bundle-out (default: auto)",
+    )
     sr.add_argument("--out", type=Path, help="write GeneratedRunEvidence JSON here")
 
     sp: argparse.ArgumentParser = sub.add_parser(
         "scenario-reproduce",
         help="reproduce an individual generated scenario failure from saved evidence (free)",
     )
-    sp.add_argument("--evidence", type=Path, required=True, help="GeneratedRunEvidence JSON file")
+    sp.add_argument("--evidence", type=Path, required=True, help="saved evidence JSON file")
+    sp.add_argument(
+        "--allow-live-faults",
+        action="store_true",
+        help="required when reproducing a live-authorized MCP run",
+    )
 
     se: argparse.ArgumentParser = sub.add_parser(
         "scenario-eval",
@@ -88,11 +150,51 @@ def _say(args: argparse.Namespace, msg: str) -> None:
     print(f"moody-blues {args.command}: {msg}", file=sys.stderr)
 
 
+def _resolve_session_runner() -> SessionRunner:
+    settings = Settings()
+    preflight = run_preflight(settings)
+    if preflight.status != "PASS":
+        failed = ", ".join(c.name for c in preflight.checks if c.status != "PASS")
+        raise RuntimeError(
+            f"Docker sandbox preflight did not pass ({failed}); "
+            "external agents run only in an approved Docker sandbox."
+        )
+    return generated_code_runner(settings)
+
+
 def _generate(args: argparse.Namespace) -> int:
     try:
         strategy: GenerationStrategy = args.strategy
-        if args.world:
+        if args.descriptor:
+            descriptor = EnvironmentCapabilityDescriptor.model_validate_json(
+                args.descriptor.read_bytes()
+            )
+            plugin = world_plugin(descriptor.world_type) if descriptor.world_type else None
+            config = GeneratorConfig(
+                environment=EnvironmentSpec(
+                    kind=descriptor.kind,
+                    target_ref=descriptor.target_ref,
+                    world_type=descriptor.world_type,
+                    replay_cassette_sha256=descriptor.replay_cassette_sha256,
+                    requires_explicit_live_authorization=descriptor.requires_explicit_live_authorization,
+                ),
+                agent_capabilities=AgentCapabilityProfile(
+                    protocol=descriptor.protocol,
+                    declared_capabilities=["tools"],
+                    allowed_tools=[op.name for op in descriptor.operations],
+                ),
+                permitted_faults=list(descriptor.supported_faults),
+                execution_boundaries=descriptor.safe_boundaries,
+                seed=args.seed,
+                max_scenarios=args.count,
+                max_complexity=args.max_complexity,
+                strategy=strategy,
+                trace_aware=args.trace_aware,
+            )
+            suite = generate_scenarios(config, descriptor=descriptor, world_plugin=plugin)
+        elif args.world:
             plugin = world_plugin(args.world)
+            descriptor = descriptor_from_world(plugin)
             faults: list[ComposableFaultKind] = ["phantom_failure", "phantom_success", "stale_read"]
             config = GeneratorConfig(
                 environment=EnvironmentSpec(
@@ -109,10 +211,13 @@ def _generate(args: argparse.Namespace) -> int:
                 max_scenarios=args.count,
                 max_complexity=args.max_complexity,
                 strategy=strategy,
+                trace_aware=args.trace_aware,
             )
-            suite = generate_scenarios(config, world_plugin=plugin)
+            suite = generate_scenarios(config, descriptor=descriptor, world_plugin=plugin)
         else:
             manifest: WorkflowManifest = read_manifest(args.manifest)
+            cassette = read_cassette(args.cassette) if args.cassette else None
+            descriptor = descriptor_from_mcp_manifest(manifest, cassette=cassette)
             mcp_faults: list[ComposableFaultKind] = [
                 "phantom_failure",
                 "phantom_success",
@@ -124,7 +229,11 @@ def _generate(args: argparse.Namespace) -> int:
                 "partial_completion",
             ]
             config = GeneratorConfig(
-                environment=EnvironmentSpec(kind="mcp_replay", target_ref=manifest.target),
+                environment=EnvironmentSpec(
+                    kind="mcp_replay",
+                    target_ref=manifest.target,
+                    replay_cassette_sha256=descriptor.replay_cassette_sha256,
+                ),
                 agent_capabilities=AgentCapabilityProfile(
                     protocol="mcp",
                     declared_capabilities=["tools"],
@@ -136,9 +245,18 @@ def _generate(args: argparse.Namespace) -> int:
                 max_scenarios=args.count,
                 max_complexity=args.max_complexity,
                 strategy=strategy,
+                trace_aware=args.trace_aware,
             )
-            suite = generate_scenarios(config, manifest=manifest)
-    except (ManifestError, UnknownWorldError, ScenarioValidationError, ValueError, OSError) as exc:
+            suite = generate_scenarios(config, descriptor=descriptor, manifest=manifest)
+    except (
+        ManifestError,
+        CassetteError,
+        UnknownWorldError,
+        DescriptorValidationError,
+        ScenarioValidationError,
+        ValueError,
+        OSError,
+    ) as exc:
         _say(args, str(exc))
         return 2
 
@@ -161,31 +279,116 @@ def _run_spec(args: argparse.Namespace) -> int:
     try:
         spec = ComposableScenarioSpec.model_validate_json(args.spec.read_bytes())
         out_hint = str(args.out) if args.out else "evidence.json"
-        evidence, _ = execute_world_spec(spec, args.executor, evidence_path_hint=out_hint)
-    except (ScenarioValidationError, LookupError, ValueError, OSError) as exc:
+        if spec.environment.kind == "world":
+            if bool(args.executor) == bool(args.agent):
+                _say(args, "world specs require exactly one of --executor or --agent")
+                return 2
+            if args.agent:
+                runner = _resolve_session_runner()
+                limits = sandbox_limits(Settings())
+                evidence, _ = execute_external_world_spec(
+                    spec,
+                    args.agent,
+                    runner=runner,
+                    sandbox_limits=limits,
+                    evidence_path_hint=out_hint,
+                )
+            else:
+                evidence, _ = execute_world_spec(spec, args.executor, evidence_path_hint=out_hint)
+            text = evidence.model_dump_json(indent=2) + "\n"
+            verdict_val = evidence.verdict.value
+            summary = (
+                f"{verdict_val} (spec={evidence.scenario_spec_sha256[:12]}, "
+                f"delivered={evidence.delivered_faults}/{evidence.scheduled_faults}, "
+                f"fingerprint={evidence.run_fingerprint[:12]})"
+            )
+        else:
+            if not args.manifest or not args.agent_cmd:
+                _say(args, "MCP specs require --manifest and --agent-cmd")
+                return 2
+            schema_opt: Literal["auto", "1", "2"] = args.bundle_schema
+            mcp_evidence, _ = execute_mcp_spec(
+                spec,
+                manifest_path=args.manifest,
+                agent_command=parse_agent_command(args.agent_cmd),
+                cassette_path=args.cassette,
+                live_target=args.target,
+                allow_live_faults=args.allow_live_faults,
+                authorized_env=args.authorized_env,
+                claim_override=args.claim,
+                bundle_out=args.bundle_out,
+                bundle_schema=schema_opt,
+                evidence_path_hint=out_hint,
+            )
+            text = mcp_evidence.model_dump_json(indent=2) + "\n"
+            verdict_val = mcp_evidence.verdict.value
+            summary = (
+                f"{verdict_val} [protocol_oracle/{mcp_evidence.execution_mode}] "
+                f"(spec={mcp_evidence.scenario_spec_sha256[:12]}, "
+                f"delivered={mcp_evidence.delivered_faults}/{mcp_evidence.scheduled_faults}, "
+                f"bundle={mcp_evidence.evidence_bundle_id})"
+            )
+    except (
+        ScenarioValidationError,
+        ManifestError,
+        AgentManifestError,
+        WrongWorldError,
+        LiveFaultAuthorizationError,
+        CassetteError,
+        LookupError,
+        ValueError,
+        OSError,
+        RuntimeError,
+    ) as exc:
         _say(args, str(exc))
         return 2
-    text = evidence.model_dump_json(indent=2) + "\n"
+
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     else:
         print(text, end="")
-    _say(
-        args,
-        f"{evidence.verdict} (spec={evidence.scenario_spec_sha256[:12]}, "
-        f"delivered={evidence.delivered_faults}/{evidence.scheduled_faults}, "
-        f"fingerprint={evidence.run_fingerprint[:12]})",
-    )
-    return (
-        0 if evidence.verdict.value == "PASS" else 1 if evidence.verdict.value == "VIOLATION" else 3
-    )
+    _say(args, summary)
+    return 0 if verdict_val == "PASS" else 1 if verdict_val == "VIOLATION" else 3
 
 
 def _reproduce(args: argparse.Namespace) -> int:
     try:
-        evidence = GeneratedRunEvidence.model_validate_json(args.evidence.read_bytes())
-        result = reproduce_world_evidence(evidence)
-    except (ScenarioValidationError, LookupError, ValueError, OSError) as exc:
+        raw = args.evidence.read_bytes()
+        parsed: object = json.loads(raw)
+        schema = (
+            cast("dict[str, object]", parsed).get("schema_version")
+            if isinstance(parsed, dict)
+            else None
+        )
+        if schema == "moody_blues.generated_mcp_run.v1":
+            mcp_ev = GeneratedMcpRunEvidence.model_validate_json(raw)
+            mcp_res = reproduce_mcp_evidence(mcp_ev, allow_live_faults=args.allow_live_faults)
+            print(mcp_res.model_dump_json(indent=2))
+            _say(
+                args,
+                f"{'REPRODUCED' if mcp_res.reproduced else 'DIVERGED'} "
+                f"({mcp_res.original_verdict} -> {mcp_res.reproduced_verdict}, "
+                f"fingerprint_matched={mcp_res.fingerprint_matched})",
+            )
+            return 0 if mcp_res.reproduced else 1
+
+        evidence = GeneratedRunEvidence.model_validate_json(raw)
+        runner = (
+            _resolve_session_runner()
+            if evidence.adapter_provenance.get("kind") == "external_agent"
+            else None
+        )
+        result = reproduce_world_evidence(evidence, runner=runner)
+    except (
+        ScenarioValidationError,
+        ManifestError,
+        AgentManifestError,
+        LiveFaultAuthorizationError,
+        LookupError,
+        ValueError,
+        OSError,
+        RuntimeError,
+    ) as exc:
         _say(args, str(exc))
         return 2
     print(result.model_dump_json(indent=2))

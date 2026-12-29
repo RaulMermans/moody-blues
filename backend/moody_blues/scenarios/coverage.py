@@ -1,4 +1,8 @@
-"""Transparent coverage tracking for procedural and coverage-directed scenario generation."""
+"""Transparent coverage tracking for procedural and coverage-directed scenario generation.
+
+Separates planned coverage, executed coverage, delivered fault coverage, verified outcome coverage,
+and undelivered scenarios so undelivered scheduled faults never inflate coverage numbers.
+"""
 
 from __future__ import annotations
 
@@ -28,11 +32,7 @@ def _entry_signature(entry: FaultScheduleEntry) -> dict[str, object]:
 
 
 def semantic_key(spec: ComposableScenarioSpec) -> str:
-    """Hash of a scenario's effective test conditions, ignoring cosmetic IDs and sequence index.
-
-    Two scenarios with the same semantic key exercise identical initial conditions, fault
-    schedules, and verification expectations and are counted as redundant duplicates.
-    """
+    """Hash of a scenario's effective test conditions, ignoring cosmetic IDs and sequence index."""
     faults = sorted(
         (_entry_signature(e) for e in spec.fault_schedule.entries),
         key=lambda d: json.dumps(d, sort_keys=True),
@@ -72,7 +72,7 @@ def combination_label(spec: ComposableScenarioSpec) -> str:
 
 
 class CoverageReport(BaseModel):
-    """Transparent summary of what a generated or executed scenario suite covered and missed."""
+    """Transparent summary separating planned, executed, delivered, and verified coverage."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -93,21 +93,32 @@ class CoverageReport(BaseModel):
     delivered_faults_total: int = Field(ge=0)
     undelivered_faults_total: int = Field(ge=0)
     delivered_fault_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    # Sprint 27 execution-grounded metrics (distinct from planned coverage above).
+    executed_operations: list[str] = Field(default_factory=list[str])
+    executed_operation_coverage: float | None = Field(default=None, ge=0.0, le=1.0)
+    delivered_fault_kinds: list[str] = Field(default_factory=list[str])
+    delivered_fault_coverage: float | None = Field(default=None, ge=0.0, le=1.0)
+    verified_outcome_rules: list[str] = Field(default_factory=list[str])
+    verified_outcome_coverage: float | None = Field(default=None, ge=0.0, le=1.0)
+    undelivered_scenarios: int = Field(default=0, ge=0)
+    undelivered_scenario_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     unexplored_combinations: list[str] = Field(default_factory=list[str])
 
 
 class ScenarioCoverageTracker:
-    """Mutable accumulator for coverage-directed selection and post-execution accounting."""
+    """Mutable accumulator for coverage-directed selection and execution-grounded accounting."""
 
     def __init__(
         self,
         *,
         universe_operations: Iterable[str],
         universe_fault_kinds: Iterable[str],
+        universe_verification_rules: Iterable[str] = (),
         candidate_combinations: Iterable[str] = (),
     ) -> None:
         self._universe_ops = sorted(set(universe_operations))
         self._universe_faults = sorted(set(universe_fault_kinds))
+        self._universe_rules = sorted(set(universe_verification_rules))
         self._candidate_combos = sorted(set(candidate_combinations))
         self._total = 0
         self._semantic_keys: set[str] = set()
@@ -118,8 +129,14 @@ class ScenarioCoverageTracker:
         self._state_variants: set[str] = set()
         self._verification_rules: set[str] = set()
         self._scheduled_faults = 0
+        self._executed_scheduled_faults = 0
         self._delivered_faults = 0
         self._delivery_recorded = False
+        self._executed_ops: set[str] = set()
+        self._delivered_fault_kinds: set[str] = set()
+        self._verified_rules: set[str] = set()
+        self._faulted_runs = 0
+        self._undelivered_runs = 0
 
     def register_universe_combinations(self, specs: Sequence[ComposableScenarioSpec]) -> None:
         combos = set(self._candidate_combos) | {combination_label(s) for s in specs}
@@ -142,6 +159,9 @@ class ScenarioCoverageTracker:
             tlabel = trigger_label(entry)
             if tlabel not in self._triggers:
                 score += 2.0
+            # Mild preference for call-1 triggers over call-2+ when coverage is otherwise tied.
+            if entry.trigger_on_call == 1:
+                score += 0.5
         combo = combination_label(spec)
         if combo not in self._combos:
             score += 7.0 if combo in required else 3.5
@@ -154,7 +174,7 @@ class ScenarioCoverageTracker:
         return score, False
 
     def record_spec(self, spec: ComposableScenarioSpec) -> bool:
-        """Record a generated scenario. Returns ``True`` if semantically unique."""
+        """Record a planned scenario. Returns ``True`` if semantically unique."""
         self._total += 1
         key = semantic_key(spec)
         is_unique = key not in self._semantic_keys
@@ -170,11 +190,29 @@ class ScenarioCoverageTracker:
             self._verification_rules.add(rule)
         return is_unique
 
-    def record_execution(self, *, scheduled_faults: int, delivered_faults: int) -> None:
-        """Record actual fault delivery counts from executing one scenario."""
+    def record_execution(
+        self,
+        *,
+        scheduled_faults: int,
+        delivered_faults: int,
+        executed_operations: Iterable[str] = (),
+        delivered_fault_kinds: Iterable[str] = (),
+        verified_rules: Iterable[str] = (),
+    ) -> None:
+        """Record execution-grounded delivery and verification metrics for one run."""
         self._delivery_recorded = True
-        # Cap delivered at scheduled for rate integrity when a single rule spans multiple calls.
+        self._executed_scheduled_faults += max(scheduled_faults, 0)
         self._delivered_faults += min(delivered_faults, max(scheduled_faults, 0))
+        self._executed_ops.update(executed_operations)
+        self._delivered_fault_kinds.update(delivered_fault_kinds)
+        if scheduled_faults > 0:
+            self._faulted_runs += 1
+            if delivered_faults == 0:
+                self._undelivered_runs += 1
+            else:
+                self._verified_rules.update(verified_rules)
+        else:
+            self._verified_rules.update(verified_rules)
 
     def report(self) -> CoverageReport:
         unique = len(self._semantic_keys)
@@ -190,10 +228,32 @@ class ScenarioCoverageTracker:
             if self._universe_faults
             else 0.0
         )
-        undelivered = max(self._scheduled_faults - self._delivered_faults, 0)
+        denom = (
+            self._executed_scheduled_faults if self._delivery_recorded else self._scheduled_faults
+        )
+        undelivered = max(denom - self._delivered_faults, 0)
         delivered_rate: float | None = None
-        if self._delivery_recorded and self._scheduled_faults > 0:
-            delivered_rate = self._delivered_faults / self._scheduled_faults
+        exec_op_cov: float | None = None
+        deliv_fault_cov: float | None = None
+        ver_cov: float | None = None
+        undeliv_scen_rate: float | None = None
+        if self._delivery_recorded:
+            if denom > 0:
+                delivered_rate = self._delivered_faults / denom
+            if self._universe_ops:
+                exec_op_cov = len(self._executed_ops & set(self._universe_ops)) / len(
+                    self._universe_ops
+                )
+            if self._universe_faults:
+                deliv_fault_cov = len(
+                    self._delivered_fault_kinds & set(self._universe_faults)
+                ) / len(self._universe_faults)
+            rule_universe = set(self._universe_rules) | self._verification_rules
+            if rule_universe:
+                ver_cov = len(self._verified_rules & rule_universe) / len(rule_universe)
+            if self._faulted_runs > 0:
+                undeliv_scen_rate = self._undelivered_runs / self._faulted_runs
+
         unexplored = [c for c in self._candidate_combos if c not in self._combos]
         return CoverageReport(
             total_scenarios=self._total,
@@ -213,5 +273,17 @@ class ScenarioCoverageTracker:
             delivered_faults_total=self._delivered_faults,
             undelivered_faults_total=undelivered,
             delivered_fault_rate=None if delivered_rate is None else round(delivered_rate, 4),
+            executed_operations=sorted(self._executed_ops),
+            executed_operation_coverage=None if exec_op_cov is None else round(exec_op_cov, 4),
+            delivered_fault_kinds=sorted(self._delivered_fault_kinds),
+            delivered_fault_coverage=(
+                None if deliv_fault_cov is None else round(deliv_fault_cov, 4)
+            ),
+            verified_outcome_rules=sorted(self._verified_rules),
+            verified_outcome_coverage=None if ver_cov is None else round(ver_cov, 4),
+            undelivered_scenarios=self._undelivered_runs,
+            undelivered_scenario_rate=(
+                None if undeliv_scen_rate is None else round(undeliv_scen_rate, 4)
+            ),
             unexplored_combinations=unexplored,
         )

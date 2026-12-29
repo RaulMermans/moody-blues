@@ -328,14 +328,18 @@ def test_cli_generate_run_reproduce_workflow(
 
 def test_frozen_comparative_evaluation_runs_cleanly_and_reproduces_100_percent() -> None:
     report = run_comparative_evaluation(seed=2601, scenarios_per_world=6)
-    assert len(report.results) == 12  # 4 strategies x 3 splits (development, held_out, all)
+    assert len(report.results) == 15  # 5 strategies x 3 splits (development, held_out, all)
+    assert report.worlds_evaluated == ["crm", "job-queue", "inventory"]
     for row in report.results:
         assert row.runs_executed > 0
         assert row.reproduction_rate == 1.0
-        assert row.false_positive_rate == 0.0
+        assert row.false_positive_rate is None
+        assert row.oracle_invariant_backed_rate == 1.0
     cov_all = next(
         r for r in report.results if r.strategy == "coverage_directed" and r.split == "all"
     )
     assert cov_all.redundant_scenario_rate == 0.0
     assert cov_all.operation_coverage == 1.0
     assert cov_all.fault_coverage == 1.0
+    ta_all = next(r for r in report.results if r.strategy == "trace_aware" and r.split == "all")
+    assert ta_all.delivered_fault_rate >= cov_all.delivered_fault_rate
