@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from moody_blues import __version__
+from moody_blues.campaigns import commands as campaign_commands
 from moody_blues.config import Settings
 from moody_blues.connectivity import commands as connectivity_commands
 from moody_blues.contracts.sandbox import SandboxLimits, SandboxRequest
@@ -996,6 +997,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     proxy_commands.add_parsers(sub)
     scenario_commands.add_parsers(sub)
     connectivity_commands.add_parsers(sub)
+    campaign_commands.add_parsers(sub)
     args = parser.parse_args(argv)
     color = sys.stdout.isatty() and not getattr(args, "no_color", False)
 
@@ -1049,6 +1051,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return scenario_commands.run(args)
         case command if command in connectivity_commands.COMMANDS:
             return connectivity_commands.run(args)
+        case command if command in campaign_commands.COMMANDS:
+            return campaign_commands.run(args)
         case "live-budget":
             return live_budget(settings, args.import_report)
         case "investigator-preflight" | "investigator-demo" | "investigator-live":

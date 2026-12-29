@@ -116,7 +116,9 @@ class ComparativeEvalReport(BaseModel):
     results: list[StrategyMetrics]
 
 
-def _manual_spec(plugin: WorldPlugin, scenario: ScenarioBase, idx: int) -> ComposableScenarioSpec:
+def manual_spec_for_scenario(
+    plugin: WorldPlugin, scenario: ScenarioBase, idx: int
+) -> ComposableScenarioSpec:
     entries = [
         FaultScheduleEntry(
             rule_id=f"manual-{scenario.scenario_id}-{f_idx}",
@@ -260,7 +262,7 @@ def _eval_strategy_split(
             scenarios_count += len(manual_ids)
             for idx, sid in enumerate(manual_ids, start=1):
                 scen = plugin.load_scenario(sid)
-                spec = _manual_spec(plugin, scen, idx)
+                spec = manual_spec_for_scenario(plugin, scen, idx)
                 tracker.record_spec(spec)
                 for exe in executors:
                     runs += 1
