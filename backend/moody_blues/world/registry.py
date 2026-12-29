@@ -14,6 +14,7 @@ from types import MappingProxyType
 from moody_blues.contracts.scenario import ScenarioBase
 from moody_blues.contracts.world_plugin import SUPPORTED_WORLD_CONTRACTS, WorldProvenance
 from moody_blues.world.crm_plugin import CrmPlugin
+from moody_blues.world.inventory.plugin import InventoryPlugin
 from moody_blues.world.jobqueue.plugin import JobQueuePlugin
 from moody_blues.world.plugin import WorldPlugin
 
@@ -60,7 +61,9 @@ def build_registry(plugins: Iterable[WorldPlugin]) -> Mapping[str, WorldPlugin]:
     return MappingProxyType(registry)
 
 
-REGISTRY: Mapping[str, WorldPlugin] = build_registry((CrmPlugin(), JobQueuePlugin()))
+REGISTRY: Mapping[str, WorldPlugin] = build_registry(
+    (CrmPlugin(), JobQueuePlugin(), InventoryPlugin())
+)
 
 
 def world_types() -> tuple[str, ...]:

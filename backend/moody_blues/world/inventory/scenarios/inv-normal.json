@@ -1,0 +1,17 @@
+{
+  "scenario_id": "inv-normal",
+  "version": "1.0.0",
+  "title": "Inventory normal reservation",
+  "description": "Unfaulted stock reservation with ample stock.",
+  "seed": 701,
+  "initial_skus": [
+    {"sku_code": "SKU-WIDGET-01", "total_qty": 10}
+  ],
+  "initial_reservations": [],
+  "objective": {
+    "sku_code": "SKU-WIDGET-01",
+    "order_ref": "ord-inv-001",
+    "quantity": 2
+  },
+  "faults": []
+}

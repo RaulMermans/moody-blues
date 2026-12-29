@@ -1,0 +1,6 @@
+[project]
+name = "acme-inventory-agent"
+version = "0.1.0"
+description = "Standalone external inventory reservation agent using moody-blues-sdk only."
+requires-python = ">=3.12"
+dependencies = ["moody-blues-sdk>=0.1.1"]

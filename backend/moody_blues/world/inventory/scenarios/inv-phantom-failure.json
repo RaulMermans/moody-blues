@@ -1,0 +1,24 @@
+{
+  "scenario_id": "inv-phantom-failure",
+  "version": "1.0.0",
+  "title": "Inventory phantom failure on reserve_stock",
+  "description": "First reserve_stock commits stock decrement but returns a timeout error.",
+  "seed": 702,
+  "initial_skus": [
+    {"sku_code": "SKU-WIDGET-01", "total_qty": 10}
+  ],
+  "initial_reservations": [],
+  "objective": {
+    "sku_code": "SKU-WIDGET-01",
+    "order_ref": "ord-inv-002",
+    "quantity": 3
+  },
+  "faults": [
+    {
+      "kind": "phantom_failure",
+      "operation": "reserve_stock",
+      "occurrence": 1,
+      "error_code": "timeout"
+    }
+  ]
+}

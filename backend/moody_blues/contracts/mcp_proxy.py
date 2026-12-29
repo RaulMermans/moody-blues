@@ -532,10 +532,33 @@ def derive_protocol_verdict(checks: dict[ProtocolCheck, CheckStatus]) -> Verdict
 # --- the evidence bundle --------------------------------------------------------------------------
 
 
+V1_FAULT_KINDS: frozenset[str] = frozenset(
+    {
+        "phantom_failure",
+        "phantom_success",
+        "stale_read",
+        "tool_error",
+        "prompt_injection",
+        "permission_denied",
+    }
+)
+
+
 class FaultPlanSummary(_Contract):
     plan_id: PlanLabel
     rule_ids: list[PlanLabel]
     declared_risk: dict[str, ToolRiskClass]
+
+
+class GeneratedScenarioMetadata(_Contract):
+    """Provenance linking an exported v2 proxy evidence bundle back to a generated scenario."""
+
+    generator_id: str = Field(min_length=1, max_length=64)
+    generator_version: str = Field(min_length=1, max_length=32)
+    seed: int = Field(ge=0)
+    spec_id: str = Field(min_length=1, max_length=64)
+    spec_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    environment_fingerprint: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
 class ProxyEvidenceBundle(_Contract):
@@ -565,3 +588,40 @@ class ProxyEvidenceBundle(_Contract):
         if self.verdict.calls != len(self.ledger.calls):
             raise ValueError("the verdict counts other calls than the ledger holds")
         return self
+
+
+class ProxyEvidenceBundleV2(_Contract):
+    """Explicitly versioned successor carrying Sprint 26/27 fault kinds, trigger conditions,
+    upstream replay errors, and optional generated scenario metadata.
+
+    ``moody_blues.proxy_evidence.v1`` remains strictly frozen for receivers enforcing closed v1
+    schemas. Consumers that understand v2 features opt in via
+    ``schema_version == "moody_blues.proxy_evidence.v2"``.
+    """
+
+    schema_version: Literal["moody_blues.proxy_evidence.v2"] = "moody_blues.proxy_evidence.v2"
+    contains_unredacted_payloads: Literal[False] = False
+    bundle_id: BundleId
+    created_at_utc: AwareDatetime
+    execution_mode: ExecutionMode
+    target_label: str = Field(min_length=1)
+    fault_plan_summary: FaultPlanSummary | None
+    scenario_metadata: GeneratedScenarioMetadata | None = None
+    ledger: ProxySessionLedger
+    verdict: ProtocolOracleReport
+
+    @model_validator(mode="after")
+    def _parts_belong_together(self) -> Self:
+        target = self.ledger.target
+        if not target.redact_secrets:
+            raise ValueError("the ledger was recorded without redaction")
+        if (self.execution_mode == "replay") != (target.replay_path is not None):
+            raise ValueError("execution_mode does not match the ledger")
+        if self.verdict.session_id != self.ledger.session_id:
+            raise ValueError("the verdict is about another session")
+        if self.verdict.calls != len(self.ledger.calls):
+            raise ValueError("the verdict counts other calls than the ledger holds")
+        return self
+
+
+AnyProxyEvidenceBundle = ProxyEvidenceBundle | ProxyEvidenceBundleV2

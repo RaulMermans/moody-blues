@@ -98,7 +98,11 @@ EXAMPLES = REPO_ROOT / "examples" / "external-agent"
 QUEUE_EXAMPLES = REPO_ROOT / "examples" / "job-queue-agent"
 DEFAULT_WORLD = "normal-success"
 # What a handshake or a demonstration uses in each world. Never a fault: nothing runs on it.
-DEFAULT_WORLDS: dict[str, str] = {"crm": DEFAULT_WORLD, "job-queue": "jq-normal"}
+DEFAULT_WORLDS: dict[str, str] = {
+    "crm": DEFAULT_WORLD,
+    "job-queue": "jq-normal",
+    "inventory": "inv-normal",
+}
 _LIMITS = InvestigationLimits(max_experiments=2, max_model_calls=3, max_wall_seconds=120)
 # A live run is paid for, so it stays small. These are ceilings, not targets.
 LIVE_MODEL_CALLS = 8

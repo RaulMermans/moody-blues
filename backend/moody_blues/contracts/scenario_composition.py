@@ -53,16 +53,17 @@ class _Contract(BaseModel):
 
 
 def derive_deterministic_seed(base_seed: int, *labels: str) -> int:
-    """Derive a reproducible non-negative 63-bit seed from a base seed and ordered labels.
+    """Derive a reproducible non-negative 53-bit seed from a base seed and ordered labels.
 
     Uses SHA-256 rather than Python's process-salted ``hash()`` so procedural schedules match
-    across interpreters, machines, and reruns.
+    across interpreters, machines, and reruns. Bounded to IEEE-754 JSON safe integers
+    (``<= 2^53 - 1``) so JavaScript/TypeScript consumers preserve exact integer equality.
     """
     if base_seed < 0:
         raise ValueError("base_seed must be non-negative")
     payload = json.dumps([base_seed, *labels], separators=(",", ":"), ensure_ascii=True)
     digest = hashlib.sha256(payload.encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big") & ((1 << 63) - 1)
+    return int.from_bytes(digest[:8], "big") & ((1 << 53) - 1)
 
 
 # --- 1. Environment definition --------------------------------------------------------------------

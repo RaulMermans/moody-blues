@@ -1,5 +1,7 @@
 # Changelog
 
+- **Sprint 27 (Universal connectivity & environment discovery):** Added versioned public contracts (`ExternalIntegrationContract`, `CapabilityDiscoveryReport`, `EnvironmentCapabilityDescriptor`, `VerificationContract`), read-only capability discovery & descriptor validation (`discover`, `descriptor-init`, `descriptor-validate`), plugin-delegated scenario parameterization/materialization, a third synthetic Inventory Reservation World (`inventory`) with standalone SDK agent (`examples/inventory-agent/`), external-agent & headless MCP `scenario-run` execution (qualified across Python, TypeScript/Node `examples/mcp-ts-consumer/`, and `pydantic-ai 2.85.0`), Streamable HTTP upstream qualification, trace-aware generation with execution-grounded coverage metrics, 53-bit JS-safe deterministic seeds, and explicit `moody_blues.proxy_evidence.v2` while preserving strict `v1` compatibility with Reeprov `0.2.0-beta.1`. [ADR 0024](docs/adr/0024-universal-connectivity-and-discovery.md) · [Sprint 27 record](docs/sprints/sprint-27.md).
+
 ## 0.1.0, developer alpha (not yet released)
 
 First version intended for developers beyond the project's author. Release status and blockers:
