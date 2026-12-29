@@ -34,6 +34,7 @@ from moody_blues.scenarios.evaluation import run_comparative_evaluation
 from moody_blues.scenarios.generator import GenerationStrategy, GeneratorConfig, generate_scenarios
 from moody_blues.scenarios.mcp_runner import (
     GeneratedMcpRunEvidence,
+    McpSubprocessError,
     execute_mcp_spec,
     parse_agent_command,
     reproduce_mcp_evidence,
@@ -41,6 +42,7 @@ from moody_blues.scenarios.mcp_runner import (
 from moody_blues.scenarios.validator import ScenarioValidationError
 from moody_blues.scenarios.world_adapter import (
     GeneratedRunEvidence,
+    ReproductionAuthorizationError,
     execute_external_world_spec,
     execute_world_spec,
     reproduce_world_evidence,
@@ -104,6 +106,13 @@ def add_parsers(sub: Any) -> None:
         "--agent-cmd",
         help="external MCP consumer command (receives MOODY_PROXY_CMD env var)",
     )
+    sr.add_argument(
+        "--allow-env",
+        action="append",
+        default=[],
+        metavar="VAR",
+        help="explicitly allow passing one host env variable to --agent-cmd (repeatable)",
+    )
     sr.add_argument("--claim", help="optional agent final claim for MCP ProtocolOracle grading")
     sr.add_argument("--bundle-out", type=Path, help="write exported ProxyEvidenceBundle JSON here")
     sr.add_argument(
@@ -120,10 +129,27 @@ def add_parsers(sub: Any) -> None:
     )
     sp.add_argument("--evidence", type=Path, required=True, help="saved evidence JSON file")
     sp.add_argument(
+        "--agent",
+        type=Path,
+        help="explicit local .agent.toml manifest required to reproduce external_agent evidence",
+    )
+    sp.add_argument("--manifest", type=Path, help="explicit local manifest for MCP reproduction")
+    sp.add_argument("--cassette", type=Path, help="explicit local cassette for MCP replay")
+    sp.add_argument("--target", help="explicit live MCP target (requires --allow-live-faults)")
+    sp.add_argument("--agent-cmd", help="explicit external MCP consumer command")
+    sp.add_argument(
+        "--allow-env",
+        action="append",
+        default=[],
+        metavar="VAR",
+        help="explicitly allow passing one host env variable to --agent-cmd",
+    )
+    sp.add_argument(
         "--allow-live-faults",
         action="store_true",
         help="required when reproducing a live-authorized MCP run",
     )
+    sp.add_argument("--authorized-env", metavar="ENV")
 
     se: argparse.ArgumentParser = sub.add_parser(
         "scenario-eval",
@@ -315,6 +341,7 @@ def _run_spec(args: argparse.Namespace) -> int:
                 live_target=args.target,
                 allow_live_faults=args.allow_live_faults,
                 authorized_env=args.authorized_env,
+                allow_env=args.allow_env,
                 claim_override=args.claim,
                 bundle_out=args.bundle_out,
                 bundle_schema=schema_opt,
@@ -334,6 +361,7 @@ def _run_spec(args: argparse.Namespace) -> int:
         AgentManifestError,
         WrongWorldError,
         LiveFaultAuthorizationError,
+        McpSubprocessError,
         CassetteError,
         LookupError,
         ValueError,
@@ -362,7 +390,23 @@ def _reproduce(args: argparse.Namespace) -> int:
         )
         if schema == "moody_blues.generated_mcp_run.v1":
             mcp_ev = GeneratedMcpRunEvidence.model_validate_json(raw)
-            mcp_res = reproduce_mcp_evidence(mcp_ev, allow_live_faults=args.allow_live_faults)
+            if not args.manifest or not args.agent_cmd:
+                _say(
+                    args,
+                    "SECURITY: imported MCP evidence never auto-executes commands or paths; "
+                    "pass --manifest and --agent-cmd explicitly (plus --cassette or --target).",
+                )
+                return 2
+            mcp_res = reproduce_mcp_evidence(
+                mcp_ev,
+                manifest_path=args.manifest,
+                agent_command=parse_agent_command(args.agent_cmd),
+                cassette_path=args.cassette,
+                live_target=args.target,
+                allow_live_faults=args.allow_live_faults,
+                authorized_env=args.authorized_env,
+                allow_env=args.allow_env,
+            )
             print(mcp_res.model_dump_json(indent=2))
             _say(
                 args,
@@ -373,17 +417,23 @@ def _reproduce(args: argparse.Namespace) -> int:
             return 0 if mcp_res.reproduced else 1
 
         evidence = GeneratedRunEvidence.model_validate_json(raw)
-        runner = (
-            _resolve_session_runner()
-            if evidence.adapter_provenance.get("kind") == "external_agent"
-            else None
-        )
-        result = reproduce_world_evidence(evidence, runner=runner)
+        is_ext = evidence.adapter_provenance.get("kind") == "external_agent"
+        if is_ext and not args.agent:
+            _say(
+                args,
+                "SECURITY: imported external_agent evidence never auto-selects manifests; "
+                "pass --agent <local-manifest.toml> explicitly.",
+            )
+            return 2
+        runner = _resolve_session_runner() if is_ext else None
+        result = reproduce_world_evidence(evidence, runner=runner, manifest_path=args.agent)
     except (
+        ReproductionAuthorizationError,
         ScenarioValidationError,
         ManifestError,
         AgentManifestError,
         LiveFaultAuthorizationError,
+        McpSubprocessError,
         LookupError,
         ValueError,
         OSError,

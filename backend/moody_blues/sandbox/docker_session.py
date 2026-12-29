@@ -16,6 +16,7 @@ import queue
 import socket
 import struct
 import threading
+import time
 from typing import Any, cast
 
 import docker.errors
@@ -205,6 +206,16 @@ class DockerSandboxSession:
             state: dict[str, Any] = self._container.attrs["State"]
             exit_code = int(state["ExitCode"])
             oom = bool(state.get("OOMKilled", False))
+            # On Linux cgroup v2, containerd updates State.OOMKilled asynchronously from
+            # memory.events; retry reload briefly when SIGKILL (137) was not host-initiated.
+            if exit_code == 137 and not oom and not killed:
+                for _ in range(4):
+                    time.sleep(0.05)
+                    self._container.reload()
+                    state = self._container.attrs["State"]
+                    oom = bool(state.get("OOMKilled", False))
+                    if oom:
+                        break
         except docker.errors.NotFound:
             pass  # already gone: nothing left to read about it
         except (docker.errors.DockerException, requests.exceptions.RequestException):

@@ -366,7 +366,12 @@ def test_inventory_example_agent_uses_sdk_only_and_executes_generated_scenarios(
     assert ev_careful.verdict is Verdict.PASS
     assert ev_careful.delivered_faults == 1
 
-    repro = reproduce_world_evidence(ev_unsafe, runner=runner, root_dir=tmp_path / "repro")
+    repro = reproduce_world_evidence(
+        ev_unsafe,
+        runner=runner,
+        manifest_path=INV_AGENT_DIR / "unsafe.agent.toml",
+        root_dir=tmp_path / "repro",
+    )
     assert repro.reproduced is True
     assert repro.fingerprint_matched is True
 
@@ -487,7 +492,15 @@ def test_headless_mcp_execution_and_reproduction_python_and_node(tmp_path: Path)
         cassette_path=cassette,
     )
     assert ev_py_ok.verdict is Verdict.PASS
-    assert reproduce_mcp_evidence(ev_py_bad).reproduced is True
+    assert (
+        reproduce_mcp_evidence(
+            ev_py_bad,
+            manifest_path=MCP_MANIFEST,
+            agent_command=[sys.executable, str(MCP_PY_AGENT)],
+            cassette_path=cassette,
+        ).reproduced
+        is True
+    )
 
     # TypeScript/Node consumer (if node is present)
     node = shutil.which("node")
@@ -506,7 +519,15 @@ def test_headless_mcp_execution_and_reproduction_python_and_node(tmp_path: Path)
             cassette_path=cassette,
         )
         assert ev_ts_ok.verdict is Verdict.PASS
-        assert reproduce_mcp_evidence(ev_ts_bad).reproduced is True
+        assert (
+            reproduce_mcp_evidence(
+                ev_ts_bad,
+                manifest_path=MCP_MANIFEST,
+                agent_command=[node, str(MCP_TS_AGENT)],
+                cassette_path=cassette,
+            ).reproduced
+            is True
+        )
 
 
 # --- 5. Security, schema safety, v1/v2 bundle boundaries, concurrency, and CLI --------------------
