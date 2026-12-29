@@ -41,6 +41,10 @@ from moody_blues.world.registry import config_sha256, world_plugin
 _SLUG = re.compile(r"[^a-z0-9-]+")
 
 
+class ReproductionAuthorizationError(ValueError):
+    """Raised when evidence reproduction lacks explicit operator authorization or binding fails."""
+
+
 class GeneratedRunEvidence(BaseModel):
     """Reproducible execution record for one generated scenario run."""
 
@@ -320,7 +324,7 @@ def execute_external_world_spec(
             "kind": "external_agent",
             "agent_id": built.manifest.agent_id,
             "agent_version": built.manifest.version,
-            "manifest_path": str(manifest_path),
+            "manifest_label": manifest_path.name,
             "manifest_sha256": built.manifest_sha256,
             "bundle_sha256": built.sha256,
             "execution_mode": exec_mode,
@@ -334,7 +338,10 @@ def execute_external_world_spec(
         run_fingerprint=_external_run_fingerprint(result, spec_sha),
         tool_calls=len(result.world_trace),
         duration_ms=duration_ms,
-        reproduction_command=f"moody-blues scenario-reproduce --evidence {evidence_path_hint}",
+        reproduction_command=(
+            f"moody-blues scenario-reproduce --evidence {evidence_path_hint} "
+            f"--agent <path-to-{manifest_path.name}>"
+        ),
         spec=spec,
     )
     return evidence, result
@@ -347,17 +354,51 @@ def reproduce_world_evidence(
     runner: SessionRunner | None = None,
     manifest_path: Path | None = None,
 ) -> ReproductionResult:
-    """Re-execute a saved ``GeneratedRunEvidence`` spec in a fresh world and compare outcomes."""
+    """Re-execute a saved ``GeneratedRunEvidence`` spec in a fresh world and compare outcomes.
+
+    Imported evidence never selects executable paths on its own: reproducing an ``external_agent``
+    run requires the operator to explicitly supply ``manifest_path`` and binds it to the verified
+    ``agent_id``, ``manifest_sha256``, and ``bundle_sha256`` recorded in the evidence.
+    """
     if evidence.adapter_provenance.get("kind") == "external_agent":
         if runner is None:
-            raise ValueError("reproducing external_agent evidence requires a SessionRunner")
-        resolved_manifest = manifest_path or Path(
-            evidence.adapter_provenance.get("manifest_path", "")
-        )
-        if not resolved_manifest.is_file():
-            raise FileNotFoundError(f"external agent manifest not found: {resolved_manifest}")
+            raise ReproductionAuthorizationError(
+                "reproducing external_agent evidence requires an approved SessionRunner"
+            )
+        if manifest_path is None:
+            raise ReproductionAuthorizationError(
+                "SECURITY: imported evidence never authorizes filesystem paths or executables; "
+                "pass --agent <local-manifest.toml> explicitly to reproduce an external agent run."
+            )
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"external agent manifest not found: {manifest_path}")
+        built = build_bundle(manifest_path)
+        expected_id = evidence.adapter_provenance.get("agent_id")
+        expected_manifest_sha = evidence.adapter_provenance.get("manifest_sha256")
+        expected_bundle_sha = evidence.adapter_provenance.get("bundle_sha256")
+        if not expected_id or not expected_manifest_sha or not expected_bundle_sha:
+            raise ReproductionAuthorizationError(
+                "SECURITY: external_agent evidence is missing required provenance fingerprints"
+            )
+        if built.manifest.agent_id != expected_id:
+            raise ReproductionAuthorizationError(
+                f"SECURITY: operator manifest agent_id {built.manifest.agent_id!r} does not "
+                f"match evidence agent_id {expected_id!r}"
+            )
+        if built.manifest_sha256 != expected_manifest_sha:
+            raise ReproductionAuthorizationError(
+                "SECURITY: operator manifest SHA-256 does not match evidence manifest_sha256"
+            )
+        if built.sha256 != expected_bundle_sha:
+            raise ReproductionAuthorizationError(
+                "SECURITY: operator agent bundle SHA-256 does not match evidence bundle_sha256"
+            )
         rerun, _ = execute_external_world_spec(
-            evidence.spec, resolved_manifest, runner=runner, root_dir=root_dir
+            evidence.spec,
+            manifest_path,
+            runner=runner,
+            root_dir=root_dir,
+            bundle=built,
         )
     else:
         rerun, _ = execute_world_spec(evidence.spec, evidence.executor, root_dir=root_dir)
