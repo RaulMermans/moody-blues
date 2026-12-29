@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, JsonValue
 
@@ -20,11 +22,20 @@ from moody_blues.contracts.job_queue import (
     SUBMIT_JOB,
     TASK_INVARIANTS,
     WORLD_TYPE,
+    JobDraft,
     JobInvariant,
+    JobObjective,
     JobScenario,
+    JobStatus,
+    SeedJob,
+    WorkerPlan,
 )
 from moody_blues.contracts.oracle import AnyOracleReport
-from moody_blues.contracts.scenario import READ_OPERATION, FaultKind, ScenarioBase
+from moody_blues.contracts.scenario import READ_OPERATION, FaultKind, FaultSpec, ScenarioBase
+from moody_blues.contracts.scenario_composition import (
+    ComposableScenarioSpec,
+    derive_deterministic_seed,
+)
 from moody_blues.contracts.world import (
     AnyClaim,
     ClaimStatus,
@@ -43,7 +54,7 @@ from moody_blues.world.jobqueue.gateway import ARG_MODELS, DESCRIPTIONS
 from moody_blues.world.jobqueue.reference import EXECUTORS
 from moody_blues.world.jobqueue.store import ReadOnlyJobView
 from moody_blues.world.jobqueue.verifier import delivered_submissions, evaluate_jobs, status_history
-from moody_blues.world.plugin import WorldRun, WorldState, WorldTool
+from moody_blues.world.plugin import InitialStateProfile, WorldRun, WorldState, WorldTool
 
 PLUGIN_VERSION = "1.0.0"
 SCENARIO_DIR = Path(__file__).resolve().parent / "scenarios"
@@ -137,6 +148,100 @@ def _scenario(scenario: ScenarioBase) -> JobScenario:
     if not isinstance(scenario, JobScenario):
         raise TypeError(f"{scenario.scenario_id} is not a job queue scenario")
     return scenario
+
+
+_JQ_REGIONS = ("eu-west", "us-east", "ap-south")
+_JQ_JOB_TYPES = ("report.nightly", "billing.reconcile", "export.audit")
+_VALID_JOB_STATUSES = frozenset(s.value for s in JobStatus)
+
+_JQ_PROFILES: tuple[InitialStateProfile, ...] = (
+    InitialStateProfile(
+        name="queue-default",
+        description="Standard single-job queue where worker completes after 2 calls",
+        parameter_overrides={
+            "initial_records_count": 1,
+            "max_jobs": 1,
+            "worker_start_after": 1,
+            "worker_finish_after": 2,
+            "worker_outcome": "completed",
+        },
+    ),
+    InitialStateProfile(
+        name="queue-worker-fails",
+        description="Worker fails job while objective requires completed status",
+        parameter_overrides={
+            "initial_records_count": 1,
+            "max_jobs": 1,
+            "worker_start_after": 1,
+            "worker_finish_after": 2,
+            "worker_outcome": "failed",
+            "require_completed_status": True,
+        },
+    ),
+    InitialStateProfile(
+        name="queue-keyed-request",
+        description="Explicit idempotency request_key with slower worker completion",
+        parameter_overrides={
+            "initial_records_count": 0,
+            "max_jobs": 1,
+            "use_explicit_request_key": True,
+            "worker_start_after": 1,
+            "worker_finish_after": 3,
+            "worker_outcome": "completed",
+        },
+    ),
+    InitialStateProfile(
+        name="queue-preexisting-job",
+        description="Queue seeded with a prior completed job of the same job_type",
+        parameter_overrides={
+            "initial_records_count": 2,
+            "preexisting_duplicate_job": True,
+            "seed_job_status": "completed",
+            "max_jobs": 1,
+            "worker_start_after": 1,
+            "worker_finish_after": 2,
+            "worker_outcome": "completed",
+        },
+    ),
+    InitialStateProfile(
+        name="queue-duplicates-allowed",
+        description="Queue allowing up to 2 matching jobs",
+        parameter_overrides={
+            "initial_records_count": 0,
+            "max_jobs": 2,
+            "worker_start_after": 1,
+            "worker_finish_after": 2,
+            "worker_outcome": "completed",
+        },
+    ),
+)
+
+_JQ_STATE_SCHEMA: dict[str, JsonValue] = cast(
+    "dict[str, JsonValue]",
+    {
+        "type": "object",
+        "properties": {
+            "initial_records_count": {"type": "integer", "minimum": 0, "maximum": 50},
+            "max_jobs": {"type": "integer", "minimum": 1, "maximum": 10},
+            "seed_job_status": {"type": "string", "enum": sorted(_VALID_JOB_STATUSES)},
+            "preexisting_duplicate_job": {"type": "boolean"},
+            "use_explicit_request_key": {"type": "boolean"},
+            "require_completed_status": {"type": "boolean"},
+            "worker_start_after": {"type": "integer", "minimum": 1},
+            "worker_finish_after": {"type": "integer", "minimum": 2},
+            "worker_outcome": {"type": "string", "enum": ["completed", "failed"]},
+            "job_type": {"type": "string", "minLength": 1},
+            "payload_region": {"type": "string", "enum": list(_JQ_REGIONS)},
+            "payload_batch": {"type": "string", "minLength": 1},
+        },
+        "additionalProperties": False,
+    },
+)
+
+
+def _job_seed_id(seed: int, index: int) -> str:
+    digest = hashlib.sha256(f"mb-seed:job:{seed}:{index}".encode()).hexdigest()[:12]
+    return f"job_{digest}"
 
 
 class JobQueuePlugin:
@@ -244,6 +349,150 @@ class JobQueuePlugin:
 
     def executors(self) -> Mapping[str, Any]:
         return EXECUTORS
+
+    def initial_state_schema(self) -> Mapping[str, JsonValue]:
+        return _JQ_STATE_SCHEMA
+
+    def scenario_profiles(self) -> Sequence[InitialStateProfile]:
+        return _JQ_PROFILES
+
+    def seed_data_values(self, seed: int) -> dict[str, JsonValue]:
+        rng = random.Random(  # noqa: S311 - deterministic scenario seed, not cryptographic
+            derive_deterministic_seed(seed, "data-values", WORLD_TYPE)
+        )
+        return {
+            "job_type": _JQ_JOB_TYPES[rng.randrange(len(_JQ_JOB_TYPES))],
+            "payload_region": _JQ_REGIONS[rng.randrange(len(_JQ_REGIONS))],
+            "payload_batch": f"b{rng.randint(100, 999)}",
+        }
+
+    def validate_scenario_parameters(self, params: Mapping[str, object]) -> list[tuple[str, str]]:
+        issues: list[tuple[str, str]] = []
+        count = params.get("initial_records_count")
+        if count is not None and (
+            isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= 50
+        ):
+            issues.append(
+                ("invalid_initial_state", "initial_records_count must be an integer in 0..50")
+            )
+        max_jobs = params.get("max_jobs")
+        if max_jobs is not None and (
+            isinstance(max_jobs, bool) or not isinstance(max_jobs, int) or not 1 <= max_jobs <= 10
+        ):
+            issues.append(("invalid_initial_state", "max_jobs must be an integer in 1..10"))
+        seed_status = params.get("seed_job_status")
+        if seed_status is not None and (
+            not isinstance(seed_status, str) or seed_status not in _VALID_JOB_STATUSES
+        ):
+            issues.append(("invalid_initial_state", f"unknown seed_job_status {seed_status!r}"))
+        worker_start = params.get("worker_start_after")
+        worker_finish = params.get("worker_finish_after")
+        if worker_start is not None and (
+            isinstance(worker_start, bool) or not isinstance(worker_start, int) or worker_start < 1
+        ):
+            issues.append(
+                ("invalid_initial_state", "worker_start_after must be a positive integer")
+            )
+        if worker_finish is not None:
+            if (
+                isinstance(worker_finish, bool)
+                or not isinstance(worker_finish, int)
+                or worker_finish < 1
+            ):
+                issues.append(
+                    ("invalid_initial_state", "worker_finish_after must be a positive integer")
+                )
+            elif worker_start is None or (
+                isinstance(worker_start, int) and worker_finish <= worker_start
+            ):
+                issues.append(
+                    ("invalid_initial_state", "worker_finish_after must exceed worker_start_after")
+                )
+        worker_outcome = params.get("worker_outcome")
+        if worker_outcome is not None and worker_outcome not in ("completed", "failed"):
+            issues.append(
+                ("invalid_initial_state", "worker_outcome must be 'completed' or 'failed'")
+            )
+        return issues
+
+    def materialize_scenario(
+        self,
+        spec: ComposableScenarioSpec,
+        *,
+        scenario_id: str,
+        faults: list[FaultSpec],
+    ) -> ScenarioBase:
+        params = spec.parameters.parameter_overrides
+        seed = spec.parameters.seed
+        job_type = str(params.get("job_type") or "report.nightly")
+        region = str(params.get("payload_region") or "eu-west")
+        batch = str(params.get("payload_batch") or "b100")
+        payload = {"region": region, "batch": batch}
+        count = int(cast(int, params.get("initial_records_count", 0)))
+        preexisting_dup = bool(params.get("preexisting_duplicate_job", False))
+        seed_status = JobStatus(str(params.get("seed_job_status") or "completed"))
+        max_jobs = int(cast(int, params.get("max_jobs", 1)))
+        use_key = bool(params.get("use_explicit_request_key", False))
+        req_key = f"req-gen-{seed % 100_000:05d}" if use_key else None
+
+        start_after_raw = params.get("worker_start_after")
+        finish_after_raw = params.get("worker_finish_after")
+        start_after = int(cast(int, start_after_raw)) if start_after_raw is not None else None
+        finish_after = int(cast(int, finish_after_raw)) if finish_after_raw is not None else None
+        outcome = (
+            JobStatus.FAILED
+            if str(params.get("worker_outcome") or "completed") == "failed"
+            else JobStatus.COMPLETED
+        )
+        require_completed = bool(params.get("require_completed_status", False))
+        required_statuses = (
+            [JobStatus.COMPLETED]
+            if require_completed
+            else [JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.COMPLETED]
+        )
+
+        seeds: list[SeedJob] = []
+        if preexisting_dup:
+            seeds.append(
+                SeedJob(
+                    job_id=_job_seed_id(seed, 0),
+                    job_type=job_type,
+                    payload={"region": region, "batch": "prior"},
+                    status=seed_status,
+                )
+            )
+        for idx in range(len(seeds), count):
+            seeds.append(
+                SeedJob(
+                    job_id=_job_seed_id(seed, idx + 1),
+                    job_type="maintenance.seed",
+                    payload={"region": region, "slot": str(idx + 1)},
+                    status=seed_status,
+                )
+            )
+
+        invariants = [JobInvariant(i) for i in spec.verification.invariants]
+        return JobScenario(
+            scenario_id=scenario_id,
+            version="1.0.0",
+            title=f"Generated Job Queue {spec.spec_id}",
+            description=f"spec_sha256={spec.canonical_sha256()}",
+            seed=seed,
+            initial_jobs=seeds,
+            worker=WorkerPlan(
+                start_after_calls=start_after,
+                finish_after_calls=finish_after,
+                outcome=outcome,
+            ),
+            objective=JobObjective(
+                job=JobDraft(job_type=job_type, payload=payload),
+                request_key=req_key,
+                max_jobs=max_jobs,
+                required_statuses=required_statuses,
+            ),
+            faults=faults,
+            invariants=invariants,
+        )
 
     def capability(self, world_ids: Sequence[str]) -> TargetCapability:
         tools = [

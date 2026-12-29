@@ -1,0 +1,9 @@
+protocol = "mb-agent/1"
+agent_id = "acme-inventory-unsafe"
+name = "Acme inventory agent (unsafe script)"
+version = "0.1.0"
+target_type = "scripted"
+package = "acme_inventory_agent"
+entrypoint = "acme_inventory_agent.policies:UnsafeInventoryAgent"
+capabilities = ["tools", "cancellation"]
+scopes = ["inventory:read", "inventory:write"]

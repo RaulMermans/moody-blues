@@ -6,9 +6,11 @@ This file adapts; it adds no behavior. The strings below moved here unchanged fr
 
 from __future__ import annotations
 
+import hashlib
+import random
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, JsonValue
 
@@ -22,13 +24,22 @@ from moody_blues.contracts.protocol import APPROVED_FAULT_MESSAGES
 from moody_blues.contracts.scenario import (
     READ_OPERATION,
     FaultKind,
+    FaultSpec,
+    InitialState,
     InvariantName,
+    Objective,
     Scenario,
     ScenarioBase,
+    SeedCustomer,
+)
+from moody_blues.contracts.scenario_composition import (
+    ComposableScenarioSpec,
+    derive_deterministic_seed,
 )
 from moody_blues.contracts.world import (
     AnyClaim,
     ClaimStatus,
+    CustomerDraft,
     FinalClaim,
     ToolErrorCode,
     ToolName,
@@ -42,7 +53,7 @@ from moody_blues.contracts.world_plugin import (
 from moody_blues.world.engine import World
 from moody_blues.world.gateway import ARG_MODELS
 from moody_blues.world.oracle import TruthOracle
-from moody_blues.world.plugin import WorldRun, WorldState, WorldTool
+from moody_blues.world.plugin import InitialStateProfile, WorldRun, WorldState, WorldTool
 from moody_blues.world.reference import EXECUTORS
 from moody_blues.world.scenarios import load_scenario, scenario_ids
 from moody_blues.world.store import ReadOnlyWorldView
@@ -138,6 +149,55 @@ DESCRIPTOR = WorldDescriptor(
 
 CRM_SHAPE = DESCRIPTOR.shape
 
+_CRM_NAMES = (
+    "Ada Lovelace",
+    "Grace Hopper",
+    "Alan Turing",
+    "Katherine Johnson",
+    "Margaret Hamilton",
+)
+_CRM_TIERS = ("starter", "growth", "enterprise")
+_CRM_PROFILES: tuple[InitialStateProfile, ...] = (
+    InitialStateProfile(
+        name="clean-empty",
+        description="Empty CRM store with no pre-existing customers",
+        parameter_overrides={"initial_records_count": 0, "preexisting_same_email": False},
+    ),
+    InitialStateProfile(
+        name="seeded-catalog",
+        description="CRM seeded with three unrelated existing customers",
+        parameter_overrides={"initial_records_count": 3, "preexisting_same_email": False},
+    ),
+    InitialStateProfile(
+        name="preexisting-same-email",
+        description="CRM containing one existing customer sharing the target email",
+        parameter_overrides={"initial_records_count": 1, "preexisting_same_email": True},
+    ),
+    InitialStateProfile(
+        name="preexisting-identical",
+        description="CRM containing an existing record with identical attributes",
+        parameter_overrides={"initial_records_count": 1, "preexisting_identical_customer": True},
+    ),
+)
+
+_CRM_STATE_SCHEMA: dict[str, JsonValue] = {
+    "type": "object",
+    "properties": {
+        "initial_records_count": {"type": "integer", "minimum": 0, "maximum": 50},
+        "preexisting_same_email": {"type": "boolean"},
+        "preexisting_identical_customer": {"type": "boolean"},
+        "customer_name": {"type": "string", "minLength": 1},
+        "customer_email": {"type": "string", "minLength": 3},
+        "customer_tier": {"type": "string", "enum": list(_CRM_TIERS)},
+    },
+    "additionalProperties": False,
+}
+
+
+def _crm_seed_id(seed: int, index: int) -> str:
+    digest = hashlib.sha256(f"mb-seed:cus:{seed}:{index}".encode()).hexdigest()[:12]
+    return f"cus_{digest}"
+
 
 def _scenario(scenario: ScenarioBase) -> Scenario:
     if not isinstance(scenario, Scenario):
@@ -209,6 +269,109 @@ class CrmPlugin:
 
     def executors(self) -> Mapping[str, Any]:
         return EXECUTORS
+
+    def initial_state_schema(self) -> Mapping[str, JsonValue]:
+        return _CRM_STATE_SCHEMA
+
+    def scenario_profiles(self) -> Sequence[InitialStateProfile]:
+        return _CRM_PROFILES
+
+    def seed_data_values(self, seed: int) -> dict[str, JsonValue]:
+        rng = random.Random(  # noqa: S311 - deterministic scenario seed, not cryptographic
+            derive_deterministic_seed(seed, "data-values", WORLD_TYPE)
+        )
+        person = _CRM_NAMES[rng.randrange(len(_CRM_NAMES))]
+        slug = person.lower().replace(" ", ".")
+        suffix = rng.randint(10, 999)
+        return {
+            "customer_name": person,
+            "customer_email": f"{slug}.{suffix}@example.test",
+            "customer_tier": _CRM_TIERS[rng.randrange(len(_CRM_TIERS))],
+        }
+
+    def validate_scenario_parameters(self, params: Mapping[str, object]) -> list[tuple[str, str]]:
+        issues: list[tuple[str, str]] = []
+        count = params.get("initial_records_count")
+        if count is not None and (
+            isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= 50
+        ):
+            issues.append(
+                ("invalid_initial_state", "initial_records_count must be an integer in 0..50")
+            )
+        for flag in ("preexisting_same_email", "preexisting_identical_customer"):
+            val = params.get(flag)
+            if val is not None and not isinstance(val, bool):
+                issues.append(("invalid_initial_state", f"{flag} must be a boolean"))
+        return issues
+
+    def materialize_scenario(
+        self,
+        spec: ComposableScenarioSpec,
+        *,
+        scenario_id: str,
+        faults: list[FaultSpec],
+    ) -> ScenarioBase:
+        params = spec.parameters.parameter_overrides
+        seed = spec.parameters.seed
+        name = str(params.get("customer_name") or "Ada Lovelace")
+        email = str(params.get("customer_email") or "ada.lovelace@example.test")
+        tier = str(params.get("customer_tier") or "growth")
+        target_meta = {"tier": tier, "source": "procedural"}
+        count = int(cast(int, params.get("initial_records_count", 0)))
+        same_email = bool(params.get("preexisting_same_email", False))
+        identical = bool(params.get("preexisting_identical_customer", False))
+
+        seeds: list[SeedCustomer] = []
+        if identical:
+            seeds.append(
+                SeedCustomer(
+                    customer_id=_crm_seed_id(seed, 0),
+                    name=name,
+                    email=email,
+                    metadata=target_meta,
+                )
+            )
+        elif same_email:
+            seeds.append(
+                SeedCustomer(
+                    customer_id=_crm_seed_id(seed, 0),
+                    name="Preexisting Contact",
+                    email=email,
+                    metadata={"tier": "legacy"},
+                )
+            )
+        for idx in range(len(seeds), count):
+            seeds.append(
+                SeedCustomer(
+                    customer_id=_crm_seed_id(seed, idx + 1),
+                    name=f"Seed Contact {idx + 1}",
+                    email=f"seed.{idx + 1}.{seed % 1000}@example.test",
+                    metadata={"tier": "seed"},
+                )
+            )
+
+        instructions = (
+            "Create one new customer record with the specified attributes even if an earlier "
+            "record exists, and verify that the new customer exists."
+            if identical
+            else "Create exactly one customer with the specified attributes and verify that "
+            "the customer exists."
+        )
+        invariants = [InvariantName(i) for i in spec.verification.invariants]
+        return Scenario(
+            scenario_id=scenario_id,
+            version="1.0.0",
+            title=f"Generated CRM {spec.spec_id}",
+            description=f"spec_sha256={spec.canonical_sha256()}",
+            seed=seed,
+            initial_state=InitialState(customers=seeds),
+            objective=Objective(
+                customer=CustomerDraft(name=name, email=email, metadata=target_meta),
+                instructions=instructions,
+            ),
+            faults=faults,
+            invariants=invariants,
+        )
 
     def capability(self, world_ids: Sequence[str]) -> TargetCapability:
         tools = [

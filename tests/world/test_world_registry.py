@@ -45,8 +45,8 @@ class _Patched:
         return getattr(self.inner, name)
 
 
-def test_crm_and_job_queue_are_registered_and_valid() -> None:
-    assert world_types() == ("crm", "job-queue")
+def test_crm_job_queue_and_inventory_are_registered_and_valid() -> None:
+    assert world_types() == ("crm", "job-queue", "inventory")
     for name in world_types():
         plugin = world_plugin(name)
         validate_plugin(plugin)

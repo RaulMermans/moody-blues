@@ -62,6 +62,8 @@ class Scope(StrEnum):
     CRM_WRITE = "crm:write"
     QUEUE_READ = "queue:read"
     QUEUE_WRITE = "queue:write"
+    INVENTORY_READ = "inventory:read"
+    INVENTORY_WRITE = "inventory:write"
 
 
 class AgentIdentity(_Wire):

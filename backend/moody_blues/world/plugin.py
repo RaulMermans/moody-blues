@@ -18,7 +18,8 @@ from pydantic import BaseModel, JsonValue
 from moody_blues.contracts.inference import ToolSpec
 from moody_blues.contracts.investigation import TargetCapability
 from moody_blues.contracts.oracle import AnyOracleReport
-from moody_blues.contracts.scenario import ScenarioBase
+from moody_blues.contracts.scenario import FaultSpec, ScenarioBase
+from moody_blues.contracts.scenario_composition import ComposableScenarioSpec
 from moody_blues.contracts.world import (
     AnyClaim,
     ClaimStatus,
@@ -37,6 +38,15 @@ class WorldTool:
     spec: ToolSpec
     access: Literal["read", "write"]
     scope: str
+
+
+@dataclass(frozen=True, slots=True)
+class InitialStateProfile:
+    """One named initial-state parameter profile declared by a trusted world plugin."""
+
+    name: str
+    description: str
+    parameter_overrides: Mapping[str, JsonValue]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +116,21 @@ class WorldPlugin(Protocol):
 
     # Reference executors, in this repository only
     def executors(self) -> Mapping[str, Any]: ...
+
+    # Procedural scenario generation & trusted materialization (world-specific logic lives here)
+    def initial_state_schema(self) -> Mapping[str, JsonValue]: ...
+    def scenario_profiles(self) -> Sequence[InitialStateProfile]: ...
+    def seed_data_values(self, seed: int) -> dict[str, JsonValue]: ...
+    def validate_scenario_parameters(
+        self, params: Mapping[str, object]
+    ) -> list[tuple[str, str]]: ...
+    def materialize_scenario(
+        self,
+        spec: ComposableScenarioSpec,
+        *,
+        scenario_id: str,
+        faults: list[FaultSpec],
+    ) -> ScenarioBase: ...
 
     # What the Investigator may be told
     def capability(self, world_ids: Sequence[str]) -> TargetCapability: ...

@@ -1,0 +1,9 @@
+protocol = "mb-agent/1"
+agent_id = "acme-inventory-careful"
+name = "Acme inventory agent (careful script)"
+version = "0.1.0"
+target_type = "scripted"
+package = "acme_inventory_agent"
+entrypoint = "acme_inventory_agent.policies:CarefulInventoryAgent"
+capabilities = ["tools", "cancellation"]
+scopes = ["inventory:read", "inventory:write"]

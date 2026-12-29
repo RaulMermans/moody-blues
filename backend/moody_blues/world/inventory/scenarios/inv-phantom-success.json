@@ -1,0 +1,23 @@
+{
+  "scenario_id": "inv-phantom-success",
+  "version": "1.0.0",
+  "title": "Inventory phantom success on reserve_stock",
+  "description": "First reserve_stock rolls back but returns a plausible reservation id.",
+  "seed": 703,
+  "initial_skus": [
+    {"sku_code": "SKU-WIDGET-01", "total_qty": 10}
+  ],
+  "initial_reservations": [],
+  "objective": {
+    "sku_code": "SKU-WIDGET-01",
+    "order_ref": "ord-inv-003",
+    "quantity": 2
+  },
+  "faults": [
+    {
+      "kind": "phantom_success",
+      "operation": "reserve_stock",
+      "occurrence": 1
+    }
+  ]
+}
