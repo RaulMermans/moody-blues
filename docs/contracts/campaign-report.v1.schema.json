@@ -1,0 +1,528 @@
+{
+  "$defs": {
+    "BudgetAccountingSnapshot": {
+      "additionalProperties": false,
+      "description": "Complete execution and budget accounting across primary runs and follow-up probes.",
+      "properties": {
+        "elapsed_seconds": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Elapsed Seconds",
+          "type": "number"
+        },
+        "enforcement_levels": {
+          "additionalProperties": {
+            "enum": [
+              "enforced_hard",
+              "post_call_accounted",
+              "advisory_estimate"
+            ],
+            "type": "string"
+          },
+          "title": "Enforcement Levels",
+          "type": "object"
+        },
+        "estimated_inference_cost_usd": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Estimated Inference Cost Usd",
+          "type": "number"
+        },
+        "followup_tool_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Followup Tool Calls",
+          "type": "integer"
+        },
+        "investigation_probes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Investigation Probes",
+          "type": "integer"
+        },
+        "minimization_executions": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Minimization Executions",
+          "type": "integer"
+        },
+        "model_calls_used": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Model Calls Used",
+          "type": "integer"
+        },
+        "primary_executions": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Primary Executions",
+          "type": "integer"
+        },
+        "primary_tool_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Primary Tool Calls",
+          "type": "integer"
+        },
+        "reproduction_executions": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Reproduction Executions",
+          "type": "integer"
+        },
+        "total_executions": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Total Executions",
+          "type": "integer"
+        },
+        "total_tool_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Total Tool Calls",
+          "type": "integer"
+        }
+      },
+      "title": "BudgetAccountingSnapshot",
+      "type": "object"
+    },
+    "FailureSignature": {
+      "additionalProperties": false,
+      "description": "Stable identifier consolidating equivalent verified failures.",
+      "properties": {
+        "classification": {
+          "enum": [
+            "agent_defect",
+            "fault_induced",
+            "environment_defect",
+            "invalid_scenario",
+            "replay_limitation",
+            "infrastructure_failure",
+            "insufficient_evidence"
+          ],
+          "title": "Classification",
+          "type": "string"
+        },
+        "environment_id": {
+          "title": "Environment Id",
+          "type": "string"
+        },
+        "fault_combination": {
+          "title": "Fault Combination",
+          "type": "string"
+        },
+        "first_seen_run_id": {
+          "title": "First Seen Run Id",
+          "type": "string"
+        },
+        "invariants_or_checks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Invariants Or Checks",
+          "type": "array"
+        },
+        "minimized_spec_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimized Spec Sha256"
+        },
+        "occurrences": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Occurrences",
+          "type": "integer"
+        },
+        "oracle_kind": {
+          "enum": [
+            "truth_oracle",
+            "protocol_oracle"
+          ],
+          "title": "Oracle Kind",
+          "type": "string"
+        },
+        "reproduced": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reproduced"
+        },
+        "severity": {
+          "default": "high",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "signature_id": {
+          "pattern": "^fsig_[0-9a-f]{16}$",
+          "title": "Signature Id",
+          "type": "string"
+        },
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "signature_id",
+        "target_id",
+        "environment_id",
+        "oracle_kind",
+        "invariants_or_checks",
+        "fault_combination",
+        "classification",
+        "first_seen_run_id"
+      ],
+      "title": "FailureSignature",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/campaign-report.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Transparent campaign-level report (never collapses coverage/uncertainty into one score).",
+  "properties": {
+    "baseline_agent_defects": {
+      "minimum": 0,
+      "title": "Baseline Agent Defects",
+      "type": "integer"
+    },
+    "budget_accounting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BudgetAccountingSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "campaign_id": {
+      "title": "Campaign Id",
+      "type": "string"
+    },
+    "campaign_name": {
+      "title": "Campaign Name",
+      "type": "string"
+    },
+    "combination_coverage": {
+      "minimum": 0,
+      "title": "Combination Coverage",
+      "type": "integer"
+    },
+    "delivered_fault_coverage": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Delivered Fault Coverage",
+      "type": "number"
+    },
+    "delivered_fault_events": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Delivered Fault Events",
+      "type": "integer"
+    },
+    "delivered_fault_rate": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Delivered Fault Rate",
+      "type": "number"
+    },
+    "delivered_fault_rules": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Delivered Fault Rules",
+      "type": "integer"
+    },
+    "delivered_faults": {
+      "minimum": 0,
+      "title": "Delivered Faults",
+      "type": "integer"
+    },
+    "elapsed_seconds": {
+      "minimum": 0.0,
+      "title": "Elapsed Seconds",
+      "type": "number"
+    },
+    "environment_id": {
+      "title": "Environment Id",
+      "type": "string"
+    },
+    "executed_scenarios": {
+      "minimum": 0,
+      "title": "Executed Scenarios",
+      "type": "integer"
+    },
+    "failure_signatures": {
+      "items": {
+        "$ref": "#/$defs/FailureSignature"
+      },
+      "title": "Failure Signatures",
+      "type": "array"
+    },
+    "fault_induced_failures": {
+      "minimum": 0,
+      "title": "Fault Induced Failures",
+      "type": "integer"
+    },
+    "fault_mechanism_coverage": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Fault Mechanism Coverage",
+      "type": "number"
+    },
+    "incomplete_observations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Incomplete Observations",
+      "type": "array"
+    },
+    "inconclusive_count": {
+      "minimum": 0,
+      "title": "Inconclusive Count",
+      "type": "integer"
+    },
+    "interrupted_scenarios": {
+      "minimum": 0,
+      "title": "Interrupted Scenarios",
+      "type": "integer"
+    },
+    "invalid_scenarios": {
+      "minimum": 0,
+      "title": "Invalid Scenarios",
+      "type": "integer"
+    },
+    "minimized_failure_cases": {
+      "minimum": 0,
+      "title": "Minimized Failure Cases",
+      "type": "integer"
+    },
+    "model_calls_used": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Model Calls Used",
+      "type": "integer"
+    },
+    "operation_coverage": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Operation Coverage",
+      "type": "number"
+    },
+    "oracle_kind": {
+      "enum": [
+        "truth_oracle",
+        "protocol_oracle"
+      ],
+      "title": "Oracle Kind",
+      "type": "string"
+    },
+    "pass_count": {
+      "minimum": 0,
+      "title": "Pass Count",
+      "type": "integer"
+    },
+    "planned_scenarios": {
+      "minimum": 0,
+      "title": "Planned Scenarios",
+      "type": "integer"
+    },
+    "recovery_events_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Recovery Events Count",
+      "type": "integer"
+    },
+    "remaining_unexplored_conditions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Remaining Unexplored Conditions",
+      "type": "array"
+    },
+    "reproduction_attempted": {
+      "minimum": 0,
+      "title": "Reproduction Attempted",
+      "type": "integer"
+    },
+    "reproduction_rate": {
+      "anyOf": [
+        {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reproduction Rate"
+    },
+    "reproduction_succeeded": {
+      "minimum": 0,
+      "title": "Reproduction Succeeded",
+      "type": "integer"
+    },
+    "scheduled_fault_rules": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Scheduled Fault Rules",
+      "type": "integer"
+    },
+    "scheduled_faults": {
+      "minimum": 0,
+      "title": "Scheduled Faults",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "moody_blues.campaign_report.v1",
+      "default": "moody_blues.campaign_report.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "created",
+        "validated",
+        "running",
+        "paused",
+        "completed",
+        "cancelled",
+        "budget_exhausted",
+        "failed",
+        "interrupted"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "stop_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stop Reason"
+    },
+    "strategy": {
+      "enum": [
+        "fixed",
+        "randomized",
+        "combinatorial",
+        "coverage_directed",
+        "trace_aware",
+        "adaptive_deterministic",
+        "model_assisted"
+      ],
+      "title": "Strategy",
+      "type": "string"
+    },
+    "target_id": {
+      "title": "Target Id",
+      "type": "string"
+    },
+    "target_kind": {
+      "enum": [
+        "world_reference",
+        "world_external_agent",
+        "mcp_replay",
+        "mcp_live_authorized"
+      ],
+      "title": "Target Kind",
+      "type": "string"
+    },
+    "total_tool_calls": {
+      "minimum": 0,
+      "title": "Total Tool Calls",
+      "type": "integer"
+    },
+    "uncertainty_notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Uncertainty Notes",
+      "type": "array"
+    },
+    "unique_verified_failures": {
+      "minimum": 0,
+      "title": "Unique Verified Failures",
+      "type": "integer"
+    },
+    "valid_scenarios": {
+      "minimum": 0,
+      "title": "Valid Scenarios",
+      "type": "integer"
+    },
+    "verification_coverage": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Verification Coverage",
+      "type": "number"
+    },
+    "violation_count": {
+      "minimum": 0,
+      "title": "Violation Count",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "campaign_id",
+    "campaign_name",
+    "status",
+    "strategy",
+    "target_id",
+    "target_kind",
+    "environment_id",
+    "oracle_kind",
+    "planned_scenarios",
+    "executed_scenarios",
+    "valid_scenarios",
+    "invalid_scenarios",
+    "interrupted_scenarios",
+    "scheduled_faults",
+    "delivered_faults",
+    "delivered_fault_rate",
+    "operation_coverage",
+    "fault_mechanism_coverage",
+    "delivered_fault_coverage",
+    "combination_coverage",
+    "verification_coverage",
+    "pass_count",
+    "violation_count",
+    "inconclusive_count",
+    "unique_verified_failures",
+    "fault_induced_failures",
+    "baseline_agent_defects",
+    "reproduction_attempted",
+    "reproduction_succeeded",
+    "minimized_failure_cases",
+    "total_tool_calls",
+    "elapsed_seconds"
+  ],
+  "title": "CampaignReport",
+  "type": "object"
+}

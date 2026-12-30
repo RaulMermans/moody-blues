@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "PublicKeyRecord": {
+      "additionalProperties": false,
+      "description": "One producer public key entry in a trusted keyring (supports rotation & revocation).",
+      "properties": {
+        "algorithm": {
+          "const": "Ed25519",
+          "default": "Ed25519",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "created_at_utc": {
+          "format": "date-time",
+          "title": "Created At Utc",
+          "type": "string"
+        },
+        "key_id": {
+          "pattern": "^mbk_[0-9a-f]{16}$",
+          "title": "Key Id",
+          "type": "string"
+        },
+        "producer_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Producer Id",
+          "type": "string"
+        },
+        "public_key_pem": {
+          "minLength": 1,
+          "title": "Public Key Pem",
+          "type": "string"
+        },
+        "revocation_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revocation Reason"
+        },
+        "revoked": {
+          "default": false,
+          "title": "Revoked",
+          "type": "boolean"
+        },
+        "revoked_at_utc": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revoked At Utc"
+        }
+      },
+      "required": [
+        "key_id",
+        "producer_id",
+        "public_key_pem",
+        "created_at_utc"
+      ],
+      "title": "PublicKeyRecord",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/trusted-keyring.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Versioned set of trusted producer public keys supporting rotation and explicit revocation.",
+  "properties": {
+    "keys": {
+      "items": {
+        "$ref": "#/$defs/PublicKeyRecord"
+      },
+      "title": "Keys",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "moody_blues.trusted_keyring.v1",
+      "default": "moody_blues.trusted_keyring.v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "title": "TrustedKeyRing",
+  "type": "object"
+}

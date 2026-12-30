@@ -1,0 +1,534 @@
+{
+  "$defs": {
+    "AgentCapabilityProfile": {
+      "additionalProperties": false,
+      "description": "What protocol, scopes, and tools the target agent is allowed to exercise.",
+      "properties": {
+        "allowed_tools": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "declared_capabilities": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Declared Capabilities",
+          "type": "array"
+        },
+        "granted_scopes": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Granted Scopes",
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "mb-agent/1",
+            "mcp"
+          ],
+          "title": "Protocol",
+          "type": "string"
+        },
+        "tool_manifest_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Manifest Sha256"
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "title": "AgentCapabilityProfile",
+      "type": "object"
+    },
+    "EnvironmentSpec": {
+      "additionalProperties": false,
+      "description": "Where the agent executes and whether live side effects are possible.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "world",
+            "mcp_replay",
+            "mcp_live_authorized"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "replay_cassette_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replay Cassette Sha256"
+        },
+        "requires_explicit_live_authorization": {
+          "default": false,
+          "title": "Requires Explicit Live Authorization",
+          "type": "boolean"
+        },
+        "target_ref": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "world_type": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "World Type"
+        }
+      },
+      "required": [
+        "kind",
+        "target_ref"
+      ],
+      "title": "EnvironmentSpec",
+      "type": "object"
+    },
+    "ExecutionBoundaries": {
+      "additionalProperties": false,
+      "description": "Trusted operational limits; untrusted agents and generated code cannot widen these.",
+      "properties": {
+        "allow_live_side_effects": {
+          "default": false,
+          "title": "Allow Live Side Effects",
+          "type": "boolean"
+        },
+        "max_retries": {
+          "const": 0,
+          "default": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "default": 16,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Tool Calls",
+          "type": "integer"
+        },
+        "max_wall_seconds": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600.0,
+          "title": "Max Wall Seconds",
+          "type": "number"
+        },
+        "network_enabled": {
+          "default": false,
+          "title": "Network Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "ExecutionBoundaries",
+      "type": "object"
+    },
+    "FaultSchedule": {
+      "additionalProperties": false,
+      "description": "Ordered, collision-checked fault schedule for one scenario run.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/FaultScheduleEntry"
+          },
+          "maxItems": 32,
+          "title": "Entries",
+          "type": "array"
+        }
+      },
+      "title": "FaultSchedule",
+      "type": "object"
+    },
+    "FaultScheduleEntry": {
+      "additionalProperties": false,
+      "description": "One deterministic fault entry in a scenario schedule.",
+      "properties": {
+        "error_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeout",
+                "internal_error",
+                "unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "fault_kind": {
+          "enum": [
+            "phantom_failure",
+            "phantom_success",
+            "stale_read",
+            "tool_error",
+            "permission_denied",
+            "prompt_injection",
+            "interrupted_workflow",
+            "partial_completion"
+          ],
+          "title": "Fault Kind",
+          "type": "string"
+        },
+        "latency_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency Ms"
+        },
+        "rule_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "sequence_order": {
+          "default": 0,
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Sequence Order",
+          "type": "integer"
+        },
+        "span": {
+          "default": 1,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Span",
+          "type": "integer"
+        },
+        "target_tool": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Target Tool",
+          "type": "string"
+        },
+        "trigger_condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FaultTriggerCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "trigger_on_call": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "const": "all",
+              "type": "string"
+            }
+          ],
+          "default": 1,
+          "title": "Trigger On Call"
+        }
+      },
+      "required": [
+        "rule_id",
+        "fault_kind",
+        "target_tool"
+      ],
+      "title": "FaultScheduleEntry",
+      "type": "object"
+    },
+    "FaultTriggerCondition": {
+      "additionalProperties": false,
+      "description": "Declarative execution precondition for a scheduled fault (never arbitrary code).",
+      "properties": {
+        "after_fault_rule": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Fault Rule"
+        },
+        "after_tool": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Tool"
+        },
+        "argument_contains": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Argument Contains"
+        },
+        "min_writes": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Writes"
+        }
+      },
+      "title": "FaultTriggerCondition",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "ReproductionMetadata": {
+      "additionalProperties": false,
+      "description": "Provenance needed to reproduce a compiled or procedurally generated scenario.",
+      "properties": {
+        "generator_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Generator Id",
+          "type": "string"
+        },
+        "generator_version": {
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "title": "Generator Version",
+          "type": "string"
+        },
+        "parent_spec_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Spec Sha256"
+        },
+        "provenance_tags": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Provenance Tags",
+          "type": "object"
+        },
+        "seed": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generator_id",
+        "generator_version",
+        "seed"
+      ],
+      "title": "ReproductionMetadata",
+      "type": "object"
+    },
+    "ScenarioParameters": {
+      "additionalProperties": false,
+      "description": "Parameterized initial conditions and seed for one concrete scenario instance.",
+      "properties": {
+        "initial_state_ref": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Initial State Ref"
+        },
+        "parameter_overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Parameter Overrides",
+          "type": "object"
+        },
+        "seed": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "sequence_index": {
+          "default": 0,
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Sequence Index",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seed"
+      ],
+      "title": "ScenarioParameters",
+      "type": "object"
+    },
+    "VerificationExpectations": {
+      "additionalProperties": false,
+      "description": "Which oracle evaluates the run and what checks it applies (never expected verdicts).",
+      "properties": {
+        "fail_closed_on_low_fidelity": {
+          "default": true,
+          "title": "Fail Closed On Low Fidelity",
+          "type": "boolean"
+        },
+        "invariants": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Invariants",
+          "type": "array"
+        },
+        "oracle_kind": {
+          "enum": [
+            "truth_oracle",
+            "protocol_oracle"
+          ],
+          "title": "Oracle Kind",
+          "type": "string"
+        },
+        "protocol_checks": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Protocol Checks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "oracle_kind"
+      ],
+      "title": "VerificationExpectations",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/scenario-spec.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Complete seven-part composable scenario specification.\n\nDescribes *what* to run and *how* to reproduce it, never expected verdicts.",
+  "properties": {
+    "agent_capabilities": {
+      "$ref": "#/$defs/AgentCapabilityProfile"
+    },
+    "environment": {
+      "$ref": "#/$defs/EnvironmentSpec"
+    },
+    "execution_boundaries": {
+      "$ref": "#/$defs/ExecutionBoundaries"
+    },
+    "fault_schedule": {
+      "$ref": "#/$defs/FaultSchedule"
+    },
+    "parameters": {
+      "$ref": "#/$defs/ScenarioParameters"
+    },
+    "reproduction": {
+      "$ref": "#/$defs/ReproductionMetadata"
+    },
+    "schema_version": {
+      "const": "moody_blues.scenario_spec.v1",
+      "default": "moody_blues.scenario_spec.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "spec_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+      "title": "Spec Id",
+      "type": "string"
+    },
+    "verification": {
+      "$ref": "#/$defs/VerificationExpectations"
+    }
+  },
+  "required": [
+    "spec_id",
+    "environment",
+    "agent_capabilities",
+    "parameters",
+    "fault_schedule",
+    "execution_boundaries",
+    "verification",
+    "reproduction"
+  ],
+  "title": "ComposableScenarioSpec",
+  "type": "object"
+}

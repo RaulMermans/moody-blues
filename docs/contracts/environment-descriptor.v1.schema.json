@@ -1,0 +1,617 @@
+{
+  "$defs": {
+    "DiscoveredOperation": {
+      "additionalProperties": false,
+      "description": "One discovered or declared tool/operation with explicit provenance.",
+      "properties": {
+        "annotations": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annotations"
+        },
+        "category": {
+          "default": "unknown",
+          "enum": [
+            "read",
+            "idempotent_write",
+            "non_idempotent_write",
+            "untrusted_read",
+            "verify",
+            "unknown"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "depends_on_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Depends On Operations",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "idempotent_declared": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotent Declared"
+        },
+        "injection_target_fields": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Injection Target Fields",
+          "type": "array"
+        },
+        "input_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Schema"
+        },
+        "provenance": {
+          "default": "unknown",
+          "enum": [
+            "auto_discovered",
+            "developer_declared",
+            "owner_confirmed",
+            "runtime_observed",
+            "unknown"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "read_only_declared": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Read Only Declared"
+        },
+        "state_entity": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State Entity"
+        },
+        "verify_with_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Verify With Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "DiscoveredOperation",
+      "type": "object"
+    },
+    "ExecutionBoundaries": {
+      "additionalProperties": false,
+      "description": "Trusted operational limits; untrusted agents and generated code cannot widen these.",
+      "properties": {
+        "allow_live_side_effects": {
+          "default": false,
+          "title": "Allow Live Side Effects",
+          "type": "boolean"
+        },
+        "max_retries": {
+          "const": 0,
+          "default": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "default": 16,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Tool Calls",
+          "type": "integer"
+        },
+        "max_wall_seconds": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600.0,
+          "title": "Max Wall Seconds",
+          "type": "number"
+        },
+        "network_enabled": {
+          "default": false,
+          "title": "Network Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "ExecutionBoundaries",
+      "type": "object"
+    },
+    "InitialStateVariant": {
+      "additionalProperties": false,
+      "description": "One named initial-state parameter profile declared by a trusted world or config.",
+      "properties": {
+        "description": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "parameter_overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Parameter Overrides",
+          "type": "object"
+        },
+        "variant_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Variant Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variant_id",
+        "description"
+      ],
+      "title": "InitialStateVariant",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "ObservedWorkflowTrace": {
+      "additionalProperties": false,
+      "description": "Observed sequence of tool names from a clean recording or baseline trace.\n\nUsed by trace-aware scenario generation to pick reachable fault call counts and dependencies\nwithout hardcoding world-specific call patterns.",
+      "properties": {
+        "provenance": {
+          "default": "runtime_observed",
+          "enum": [
+            "runtime_observed",
+            "developer_declared"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "tool_sequence": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "title": "Tool Sequence",
+          "type": "array"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Trace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "trace_id",
+        "tool_sequence"
+      ],
+      "title": "ObservedWorkflowTrace",
+      "type": "object"
+    },
+    "StateRelationship": {
+      "additionalProperties": false,
+      "description": "Declares how write, read, and verification operations relate to a state entity.",
+      "properties": {
+        "entity": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Entity",
+          "type": "string"
+        },
+        "invariant_hint": {
+          "anyOf": [
+            {
+              "maxLength": 240,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Invariant Hint"
+        },
+        "read_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Read Operations",
+          "type": "array"
+        },
+        "verify_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Verify Operations",
+          "type": "array"
+        },
+        "write_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Write Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity"
+      ],
+      "title": "StateRelationship",
+      "type": "object"
+    },
+    "VerificationContract": {
+      "additionalProperties": false,
+      "description": "Explicit verification expectations and authority boundaries for an environment.",
+      "properties": {
+        "agent_cannot_override": {
+          "const": true,
+          "default": true,
+          "title": "Agent Cannot Override",
+          "type": "boolean"
+        },
+        "authoritative_state_guaranteed": {
+          "default": false,
+          "title": "Authoritative State Guaranteed",
+          "type": "boolean"
+        },
+        "authority": {
+          "enum": [
+            "verified_committed_state",
+            "observed_protocol_behavior",
+            "owner_assertion",
+            "agent_claim",
+            "simulated_replay_outcome",
+            "insufficient_evidence"
+          ],
+          "title": "Authority",
+          "type": "string"
+        },
+        "invariants": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Invariants",
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Limitations",
+          "type": "array"
+        },
+        "oracle_kind": {
+          "enum": [
+            "truth_oracle",
+            "protocol_oracle"
+          ],
+          "title": "Oracle Kind",
+          "type": "string"
+        },
+        "protocol_checks": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Protocol Checks",
+          "type": "array"
+        },
+        "verification_operations": {
+          "items": {
+            "$ref": "#/$defs/VerificationOperation"
+          },
+          "maxItems": 16,
+          "title": "Verification Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "oracle_kind",
+        "authority"
+      ],
+      "title": "VerificationContract",
+      "type": "object"
+    },
+    "VerificationOperation": {
+      "additionalProperties": false,
+      "description": "A trusted, read-only verification operation declared by an environment or owner.\n\nUntrusted agents cannot declare, select, or alter verification operations.",
+      "properties": {
+        "description": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "operation_name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Operation Name",
+          "type": "string"
+        },
+        "provenance": {
+          "default": "owner_confirmed",
+          "enum": [
+            "developer_declared",
+            "owner_confirmed"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "read_only": {
+          "const": true,
+          "default": true,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "verifies_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Verifies Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation_name",
+        "description"
+      ],
+      "title": "VerificationOperation",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/environment-descriptor.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Reusable, versioned environment descriptor consumed directly by procedural generation.",
+  "properties": {
+    "authorized_resources": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64,
+      "title": "Authorized Resources",
+      "type": "array"
+    },
+    "environment_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+      "title": "Environment Id",
+      "type": "string"
+    },
+    "fault_target_operations": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 128,
+      "title": "Fault Target Operations",
+      "type": "array"
+    },
+    "initial_state_schema": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Initial State Schema",
+      "type": "object"
+    },
+    "initial_state_variants": {
+      "items": {
+        "$ref": "#/$defs/InitialStateVariant"
+      },
+      "maxItems": 32,
+      "title": "Initial State Variants",
+      "type": "array"
+    },
+    "kind": {
+      "enum": [
+        "world",
+        "mcp_replay",
+        "mcp_live_authorized"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "observed_traces": {
+      "items": {
+        "$ref": "#/$defs/ObservedWorkflowTrace"
+      },
+      "maxItems": 32,
+      "title": "Observed Traces",
+      "type": "array"
+    },
+    "operations": {
+      "items": {
+        "$ref": "#/$defs/DiscoveredOperation"
+      },
+      "maxItems": 128,
+      "minItems": 1,
+      "title": "Operations",
+      "type": "array"
+    },
+    "protocol": {
+      "enum": [
+        "mb-agent/1",
+        "mcp"
+      ],
+      "title": "Protocol",
+      "type": "string"
+    },
+    "replay_cassette_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Replay Cassette Sha256"
+    },
+    "requires_explicit_live_authorization": {
+      "default": false,
+      "title": "Requires Explicit Live Authorization",
+      "type": "boolean"
+    },
+    "safe_boundaries": {
+      "$ref": "#/$defs/ExecutionBoundaries"
+    },
+    "schema_version": {
+      "const": "moody_blues.environment_descriptor.v1",
+      "default": "moody_blues.environment_descriptor.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "state_relationships": {
+      "items": {
+        "$ref": "#/$defs/StateRelationship"
+      },
+      "maxItems": 32,
+      "title": "State Relationships",
+      "type": "array"
+    },
+    "supported_faults": {
+      "items": {
+        "enum": [
+          "phantom_failure",
+          "phantom_success",
+          "stale_read",
+          "tool_error",
+          "permission_denied",
+          "prompt_injection",
+          "interrupted_workflow",
+          "partial_completion"
+        ],
+        "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "title": "Supported Faults",
+      "type": "array"
+    },
+    "target_ref": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Target Ref",
+      "type": "string"
+    },
+    "transport": {
+      "enum": [
+        "sandbox_stdio",
+        "mcp_stdio",
+        "mcp_http",
+        "mcp_replay"
+      ],
+      "title": "Transport",
+      "type": "string"
+    },
+    "verification": {
+      "$ref": "#/$defs/VerificationContract"
+    },
+    "world_type": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "World Type"
+    }
+  },
+  "required": [
+    "environment_id",
+    "kind",
+    "target_ref",
+    "protocol",
+    "transport",
+    "operations",
+    "supported_faults",
+    "verification"
+  ],
+  "title": "EnvironmentCapabilityDescriptor",
+  "type": "object"
+}

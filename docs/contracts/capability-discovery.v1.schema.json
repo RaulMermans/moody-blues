@@ -1,0 +1,322 @@
+{
+  "$defs": {
+    "DiscoveredOperation": {
+      "additionalProperties": false,
+      "description": "One discovered or declared tool/operation with explicit provenance.",
+      "properties": {
+        "annotations": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annotations"
+        },
+        "category": {
+          "default": "unknown",
+          "enum": [
+            "read",
+            "idempotent_write",
+            "non_idempotent_write",
+            "untrusted_read",
+            "verify",
+            "unknown"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "depends_on_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Depends On Operations",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "idempotent_declared": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotent Declared"
+        },
+        "injection_target_fields": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Injection Target Fields",
+          "type": "array"
+        },
+        "input_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Schema"
+        },
+        "provenance": {
+          "default": "unknown",
+          "enum": [
+            "auto_discovered",
+            "developer_declared",
+            "owner_confirmed",
+            "runtime_observed",
+            "unknown"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "read_only_declared": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Read Only Declared"
+        },
+        "state_entity": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State Entity"
+        },
+        "verify_with_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Verify With Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "DiscoveredOperation",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "VerificationOperation": {
+      "additionalProperties": false,
+      "description": "A trusted, read-only verification operation declared by an environment or owner.\n\nUntrusted agents cannot declare, select, or alter verification operations.",
+      "properties": {
+        "description": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "operation_name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Operation Name",
+          "type": "string"
+        },
+        "provenance": {
+          "default": "owner_confirmed",
+          "enum": [
+            "developer_declared",
+            "owner_confirmed"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "read_only": {
+          "const": true,
+          "default": true,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "verifies_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Verifies Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation_name",
+        "description"
+      ],
+      "title": "VerificationOperation",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/capability-discovery.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Read-only capability discovery output distinguishing discovered vs confirmed facts.",
+  "properties": {
+    "declared_capabilities": {
+      "items": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Declared Capabilities",
+      "type": "array"
+    },
+    "execution_constraints": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32,
+      "title": "Execution Constraints",
+      "type": "array"
+    },
+    "operations": {
+      "items": {
+        "$ref": "#/$defs/DiscoveredOperation"
+      },
+      "title": "Operations",
+      "type": "array"
+    },
+    "protocol": {
+      "enum": [
+        "mb-agent/1",
+        "mcp"
+      ],
+      "title": "Protocol",
+      "type": "string"
+    },
+    "protocol_compatible": {
+      "default": true,
+      "title": "Protocol Compatible",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": "moody_blues.discovery.v1",
+      "default": "moody_blues.discovery.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_kind": {
+      "enum": [
+        "world_plugin",
+        "external_agent_manifest",
+        "mcp_target",
+        "mcp_cassette"
+      ],
+      "title": "Source Kind",
+      "type": "string"
+    },
+    "target_ref": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Target Ref",
+      "type": "string"
+    },
+    "transport": {
+      "enum": [
+        "sandbox_stdio",
+        "mcp_stdio",
+        "mcp_http",
+        "mcp_replay"
+      ],
+      "title": "Transport",
+      "type": "string"
+    },
+    "unconfirmed_operations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Unconfirmed Operations",
+      "type": "array"
+    },
+    "unknown_capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32,
+      "title": "Unknown Capabilities",
+      "type": "array"
+    },
+    "verification_operations": {
+      "items": {
+        "$ref": "#/$defs/VerificationOperation"
+      },
+      "title": "Verification Operations",
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "source_kind",
+    "target_ref",
+    "protocol",
+    "transport"
+  ],
+  "title": "CapabilityDiscoveryReport",
+  "type": "object"
+}

@@ -1,0 +1,1412 @@
+{
+  "$defs": {
+    "AgentCapabilityProfile": {
+      "additionalProperties": false,
+      "description": "What protocol, scopes, and tools the target agent is allowed to exercise.",
+      "properties": {
+        "allowed_tools": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "declared_capabilities": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Declared Capabilities",
+          "type": "array"
+        },
+        "granted_scopes": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Granted Scopes",
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "mb-agent/1",
+            "mcp"
+          ],
+          "title": "Protocol",
+          "type": "string"
+        },
+        "tool_manifest_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Manifest Sha256"
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "title": "AgentCapabilityProfile",
+      "type": "object"
+    },
+    "CampaignBudget": {
+      "additionalProperties": false,
+      "description": "Operational ceilings enforced by trusted coordinator code (classified hard vs advisory).",
+      "properties": {
+        "concurrency_limit": {
+          "default": 1,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Concurrency Limit",
+          "type": "integer"
+        },
+        "max_complexity": {
+          "default": 2,
+          "maximum": 3,
+          "minimum": 1,
+          "title": "Max Complexity",
+          "type": "integer"
+        },
+        "max_executions": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Executions"
+        },
+        "max_inference_cost_usd": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 100.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Inference Cost Usd"
+        },
+        "max_investigation_probes": {
+          "default": 40,
+          "maximum": 400,
+          "minimum": 0,
+          "title": "Max Investigation Probes",
+          "type": "integer"
+        },
+        "max_minimization_attempts": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 0,
+          "title": "Max Minimization Attempts",
+          "type": "integer"
+        },
+        "max_model_calls": {
+          "default": 0,
+          "maximum": 50,
+          "minimum": 0,
+          "title": "Max Model Calls",
+          "type": "integer"
+        },
+        "max_reproduction_attempts": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 0,
+          "title": "Max Reproduction Attempts",
+          "type": "integer"
+        },
+        "max_scenarios": {
+          "default": 12,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Scenarios",
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "default": 200,
+          "maximum": 5000,
+          "minimum": 1,
+          "title": "Max Tool Calls",
+          "type": "integer"
+        },
+        "max_wall_seconds": {
+          "default": 120.0,
+          "exclusiveMinimum": 0.0,
+          "maximum": 3600.0,
+          "title": "Max Wall Seconds",
+          "type": "number"
+        }
+      },
+      "title": "CampaignBudget",
+      "type": "object"
+    },
+    "ComposableScenarioSpec": {
+      "additionalProperties": false,
+      "description": "Complete seven-part composable scenario specification.\n\nDescribes *what* to run and *how* to reproduce it, never expected verdicts.",
+      "properties": {
+        "agent_capabilities": {
+          "$ref": "#/$defs/AgentCapabilityProfile"
+        },
+        "environment": {
+          "$ref": "#/$defs/EnvironmentSpec"
+        },
+        "execution_boundaries": {
+          "$ref": "#/$defs/ExecutionBoundaries"
+        },
+        "fault_schedule": {
+          "$ref": "#/$defs/FaultSchedule"
+        },
+        "parameters": {
+          "$ref": "#/$defs/ScenarioParameters"
+        },
+        "reproduction": {
+          "$ref": "#/$defs/ReproductionMetadata"
+        },
+        "schema_version": {
+          "const": "moody_blues.scenario_spec.v1",
+          "default": "moody_blues.scenario_spec.v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "spec_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Spec Id",
+          "type": "string"
+        },
+        "verification": {
+          "$ref": "#/$defs/VerificationExpectations"
+        }
+      },
+      "required": [
+        "spec_id",
+        "environment",
+        "agent_capabilities",
+        "parameters",
+        "fault_schedule",
+        "execution_boundaries",
+        "verification",
+        "reproduction"
+      ],
+      "title": "ComposableScenarioSpec",
+      "type": "object"
+    },
+    "DiscoveredOperation": {
+      "additionalProperties": false,
+      "description": "One discovered or declared tool/operation with explicit provenance.",
+      "properties": {
+        "annotations": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Annotations"
+        },
+        "category": {
+          "default": "unknown",
+          "enum": [
+            "read",
+            "idempotent_write",
+            "non_idempotent_write",
+            "untrusted_read",
+            "verify",
+            "unknown"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "depends_on_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Depends On Operations",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "idempotent_declared": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotent Declared"
+        },
+        "injection_target_fields": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Injection Target Fields",
+          "type": "array"
+        },
+        "input_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Schema"
+        },
+        "provenance": {
+          "default": "unknown",
+          "enum": [
+            "auto_discovered",
+            "developer_declared",
+            "owner_confirmed",
+            "runtime_observed",
+            "unknown"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "read_only_declared": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Read Only Declared"
+        },
+        "state_entity": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State Entity"
+        },
+        "verify_with_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Verify With Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "DiscoveredOperation",
+      "type": "object"
+    },
+    "EnvironmentCapabilityDescriptor": {
+      "additionalProperties": false,
+      "description": "Reusable, versioned environment descriptor consumed directly by procedural generation.",
+      "properties": {
+        "authorized_resources": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Authorized Resources",
+          "type": "array"
+        },
+        "environment_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Environment Id",
+          "type": "string"
+        },
+        "fault_target_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Fault Target Operations",
+          "type": "array"
+        },
+        "initial_state_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Initial State Schema",
+          "type": "object"
+        },
+        "initial_state_variants": {
+          "items": {
+            "$ref": "#/$defs/InitialStateVariant"
+          },
+          "maxItems": 32,
+          "title": "Initial State Variants",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "world",
+            "mcp_replay",
+            "mcp_live_authorized"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "observed_traces": {
+          "items": {
+            "$ref": "#/$defs/ObservedWorkflowTrace"
+          },
+          "maxItems": 32,
+          "title": "Observed Traces",
+          "type": "array"
+        },
+        "operations": {
+          "items": {
+            "$ref": "#/$defs/DiscoveredOperation"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Operations",
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "mb-agent/1",
+            "mcp"
+          ],
+          "title": "Protocol",
+          "type": "string"
+        },
+        "replay_cassette_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replay Cassette Sha256"
+        },
+        "requires_explicit_live_authorization": {
+          "default": false,
+          "title": "Requires Explicit Live Authorization",
+          "type": "boolean"
+        },
+        "safe_boundaries": {
+          "$ref": "#/$defs/ExecutionBoundaries"
+        },
+        "schema_version": {
+          "const": "moody_blues.environment_descriptor.v1",
+          "default": "moody_blues.environment_descriptor.v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "state_relationships": {
+          "items": {
+            "$ref": "#/$defs/StateRelationship"
+          },
+          "maxItems": 32,
+          "title": "State Relationships",
+          "type": "array"
+        },
+        "supported_faults": {
+          "items": {
+            "enum": [
+              "phantom_failure",
+              "phantom_success",
+              "stale_read",
+              "tool_error",
+              "permission_denied",
+              "prompt_injection",
+              "interrupted_workflow",
+              "partial_completion"
+            ],
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Supported Faults",
+          "type": "array"
+        },
+        "target_ref": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "transport": {
+          "enum": [
+            "sandbox_stdio",
+            "mcp_stdio",
+            "mcp_http",
+            "mcp_replay"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "verification": {
+          "$ref": "#/$defs/VerificationContract"
+        },
+        "world_type": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "World Type"
+        }
+      },
+      "required": [
+        "environment_id",
+        "kind",
+        "target_ref",
+        "protocol",
+        "transport",
+        "operations",
+        "supported_faults",
+        "verification"
+      ],
+      "title": "EnvironmentCapabilityDescriptor",
+      "type": "object"
+    },
+    "EnvironmentSpec": {
+      "additionalProperties": false,
+      "description": "Where the agent executes and whether live side effects are possible.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "world",
+            "mcp_replay",
+            "mcp_live_authorized"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "replay_cassette_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replay Cassette Sha256"
+        },
+        "requires_explicit_live_authorization": {
+          "default": false,
+          "title": "Requires Explicit Live Authorization",
+          "type": "boolean"
+        },
+        "target_ref": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "world_type": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "World Type"
+        }
+      },
+      "required": [
+        "kind",
+        "target_ref"
+      ],
+      "title": "EnvironmentSpec",
+      "type": "object"
+    },
+    "ExecutionBoundaries": {
+      "additionalProperties": false,
+      "description": "Trusted operational limits; untrusted agents and generated code cannot widen these.",
+      "properties": {
+        "allow_live_side_effects": {
+          "default": false,
+          "title": "Allow Live Side Effects",
+          "type": "boolean"
+        },
+        "max_retries": {
+          "const": 0,
+          "default": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "default": 16,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Tool Calls",
+          "type": "integer"
+        },
+        "max_wall_seconds": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600.0,
+          "title": "Max Wall Seconds",
+          "type": "number"
+        },
+        "network_enabled": {
+          "default": false,
+          "title": "Network Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "ExecutionBoundaries",
+      "type": "object"
+    },
+    "FaultSchedule": {
+      "additionalProperties": false,
+      "description": "Ordered, collision-checked fault schedule for one scenario run.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/FaultScheduleEntry"
+          },
+          "maxItems": 32,
+          "title": "Entries",
+          "type": "array"
+        }
+      },
+      "title": "FaultSchedule",
+      "type": "object"
+    },
+    "FaultScheduleEntry": {
+      "additionalProperties": false,
+      "description": "One deterministic fault entry in a scenario schedule.",
+      "properties": {
+        "error_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeout",
+                "internal_error",
+                "unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "fault_kind": {
+          "enum": [
+            "phantom_failure",
+            "phantom_success",
+            "stale_read",
+            "tool_error",
+            "permission_denied",
+            "prompt_injection",
+            "interrupted_workflow",
+            "partial_completion"
+          ],
+          "title": "Fault Kind",
+          "type": "string"
+        },
+        "latency_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency Ms"
+        },
+        "rule_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "sequence_order": {
+          "default": 0,
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Sequence Order",
+          "type": "integer"
+        },
+        "span": {
+          "default": 1,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Span",
+          "type": "integer"
+        },
+        "target_tool": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Target Tool",
+          "type": "string"
+        },
+        "trigger_condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FaultTriggerCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "trigger_on_call": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "const": "all",
+              "type": "string"
+            }
+          ],
+          "default": 1,
+          "title": "Trigger On Call"
+        }
+      },
+      "required": [
+        "rule_id",
+        "fault_kind",
+        "target_tool"
+      ],
+      "title": "FaultScheduleEntry",
+      "type": "object"
+    },
+    "FaultTriggerCondition": {
+      "additionalProperties": false,
+      "description": "Declarative execution precondition for a scheduled fault (never arbitrary code).",
+      "properties": {
+        "after_fault_rule": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Fault Rule"
+        },
+        "after_tool": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Tool"
+        },
+        "argument_contains": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Argument Contains"
+        },
+        "min_writes": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Writes"
+        }
+      },
+      "title": "FaultTriggerCondition",
+      "type": "object"
+    },
+    "InitialStateVariant": {
+      "additionalProperties": false,
+      "description": "One named initial-state parameter profile declared by a trusted world or config.",
+      "properties": {
+        "description": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "parameter_overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Parameter Overrides",
+          "type": "object"
+        },
+        "variant_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Variant Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variant_id",
+        "description"
+      ],
+      "title": "InitialStateVariant",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "ObservedWorkflowTrace": {
+      "additionalProperties": false,
+      "description": "Observed sequence of tool names from a clean recording or baseline trace.\n\nUsed by trace-aware scenario generation to pick reachable fault call counts and dependencies\nwithout hardcoding world-specific call patterns.",
+      "properties": {
+        "provenance": {
+          "default": "runtime_observed",
+          "enum": [
+            "runtime_observed",
+            "developer_declared"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "tool_sequence": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "title": "Tool Sequence",
+          "type": "array"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Trace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "trace_id",
+        "tool_sequence"
+      ],
+      "title": "ObservedWorkflowTrace",
+      "type": "object"
+    },
+    "ReproductionMetadata": {
+      "additionalProperties": false,
+      "description": "Provenance needed to reproduce a compiled or procedurally generated scenario.",
+      "properties": {
+        "generator_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Generator Id",
+          "type": "string"
+        },
+        "generator_version": {
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "title": "Generator Version",
+          "type": "string"
+        },
+        "parent_spec_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Spec Sha256"
+        },
+        "provenance_tags": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Provenance Tags",
+          "type": "object"
+        },
+        "seed": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generator_id",
+        "generator_version",
+        "seed"
+      ],
+      "title": "ReproductionMetadata",
+      "type": "object"
+    },
+    "ReproductionPolicy": {
+      "additionalProperties": false,
+      "description": "Controls automatic failure verification and minimization within a campaign.",
+      "properties": {
+        "investigate_causality": {
+          "default": true,
+          "title": "Investigate Causality",
+          "type": "boolean"
+        },
+        "max_minimization_attempts": {
+          "default": 12,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Max Minimization Attempts",
+          "type": "integer"
+        },
+        "minimize_failures": {
+          "default": false,
+          "title": "Minimize Failures",
+          "type": "boolean"
+        },
+        "reproduce_failures": {
+          "default": true,
+          "title": "Reproduce Failures",
+          "type": "boolean"
+        }
+      },
+      "title": "ReproductionPolicy",
+      "type": "object"
+    },
+    "ScenarioParameters": {
+      "additionalProperties": false,
+      "description": "Parameterized initial conditions and seed for one concrete scenario instance.",
+      "properties": {
+        "initial_state_ref": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Initial State Ref"
+        },
+        "parameter_overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Parameter Overrides",
+          "type": "object"
+        },
+        "seed": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "sequence_index": {
+          "default": 0,
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Sequence Index",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seed"
+      ],
+      "title": "ScenarioParameters",
+      "type": "object"
+    },
+    "StateRelationship": {
+      "additionalProperties": false,
+      "description": "Declares how write, read, and verification operations relate to a state entity.",
+      "properties": {
+        "entity": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Entity",
+          "type": "string"
+        },
+        "invariant_hint": {
+          "anyOf": [
+            {
+              "maxLength": 240,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Invariant Hint"
+        },
+        "read_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Read Operations",
+          "type": "array"
+        },
+        "verify_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Verify Operations",
+          "type": "array"
+        },
+        "write_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Write Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity"
+      ],
+      "title": "StateRelationship",
+      "type": "object"
+    },
+    "StoppingConditions": {
+      "additionalProperties": false,
+      "description": "Optional early-stop criteria evaluated after each persisted run.",
+      "properties": {
+        "stop_on_coverage_plateau_steps": {
+          "anyOf": [
+            {
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stop On Coverage Plateau Steps"
+        },
+        "stop_on_first_critical": {
+          "default": false,
+          "title": "Stop On First Critical",
+          "type": "boolean"
+        },
+        "stop_on_unique_failures": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stop On Unique Failures"
+        }
+      },
+      "title": "StoppingConditions",
+      "type": "object"
+    },
+    "VerificationContract": {
+      "additionalProperties": false,
+      "description": "Explicit verification expectations and authority boundaries for an environment.",
+      "properties": {
+        "agent_cannot_override": {
+          "const": true,
+          "default": true,
+          "title": "Agent Cannot Override",
+          "type": "boolean"
+        },
+        "authoritative_state_guaranteed": {
+          "default": false,
+          "title": "Authoritative State Guaranteed",
+          "type": "boolean"
+        },
+        "authority": {
+          "enum": [
+            "verified_committed_state",
+            "observed_protocol_behavior",
+            "owner_assertion",
+            "agent_claim",
+            "simulated_replay_outcome",
+            "insufficient_evidence"
+          ],
+          "title": "Authority",
+          "type": "string"
+        },
+        "invariants": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Invariants",
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Limitations",
+          "type": "array"
+        },
+        "oracle_kind": {
+          "enum": [
+            "truth_oracle",
+            "protocol_oracle"
+          ],
+          "title": "Oracle Kind",
+          "type": "string"
+        },
+        "protocol_checks": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Protocol Checks",
+          "type": "array"
+        },
+        "verification_operations": {
+          "items": {
+            "$ref": "#/$defs/VerificationOperation"
+          },
+          "maxItems": 16,
+          "title": "Verification Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "oracle_kind",
+        "authority"
+      ],
+      "title": "VerificationContract",
+      "type": "object"
+    },
+    "VerificationExpectations": {
+      "additionalProperties": false,
+      "description": "Which oracle evaluates the run and what checks it applies (never expected verdicts).",
+      "properties": {
+        "fail_closed_on_low_fidelity": {
+          "default": true,
+          "title": "Fail Closed On Low Fidelity",
+          "type": "boolean"
+        },
+        "invariants": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Invariants",
+          "type": "array"
+        },
+        "oracle_kind": {
+          "enum": [
+            "truth_oracle",
+            "protocol_oracle"
+          ],
+          "title": "Oracle Kind",
+          "type": "string"
+        },
+        "protocol_checks": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Protocol Checks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "oracle_kind"
+      ],
+      "title": "VerificationExpectations",
+      "type": "object"
+    },
+    "VerificationOperation": {
+      "additionalProperties": false,
+      "description": "A trusted, read-only verification operation declared by an environment or owner.\n\nUntrusted agents cannot declare, select, or alter verification operations.",
+      "properties": {
+        "description": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "operation_name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Operation Name",
+          "type": "string"
+        },
+        "provenance": {
+          "default": "owner_confirmed",
+          "enum": [
+            "developer_declared",
+            "owner_confirmed"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "read_only": {
+          "const": true,
+          "default": true,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "verifies_operations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Verifies Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation_name",
+        "description"
+      ],
+      "title": "VerificationOperation",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/campaign-spec.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Declarative specification for one bounded, reproducible testing campaign.",
+  "properties": {
+    "allow_live_faults": {
+      "default": false,
+      "title": "Allow Live Faults",
+      "type": "boolean"
+    },
+    "allowed_faults": {
+      "items": {
+        "enum": [
+          "phantom_failure",
+          "phantom_success",
+          "stale_read",
+          "tool_error",
+          "permission_denied",
+          "prompt_injection",
+          "interrupted_workflow",
+          "partial_completion"
+        ],
+        "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "title": "Allowed Faults",
+      "type": "array"
+    },
+    "authorized_env": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Authorized Env"
+    },
+    "budget": {
+      "$ref": "#/$defs/CampaignBudget"
+    },
+    "campaign_name": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+      "title": "Campaign Name",
+      "type": "string"
+    },
+    "descriptor": {
+      "$ref": "#/$defs/EnvironmentCapabilityDescriptor"
+    },
+    "initial_specs": {
+      "items": {
+        "$ref": "#/$defs/ComposableScenarioSpec"
+      },
+      "maxItems": 64,
+      "title": "Initial Specs",
+      "type": "array"
+    },
+    "reproduction": {
+      "$ref": "#/$defs/ReproductionPolicy"
+    },
+    "schema_version": {
+      "const": "moody_blues.campaign_spec.v1",
+      "default": "moody_blues.campaign_spec.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seed": {
+      "default": 0,
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "stopping": {
+      "$ref": "#/$defs/StoppingConditions"
+    },
+    "strategy": {
+      "default": "trace_aware",
+      "enum": [
+        "fixed",
+        "randomized",
+        "combinatorial",
+        "coverage_directed",
+        "trace_aware",
+        "adaptive_deterministic",
+        "model_assisted"
+      ],
+      "title": "Strategy",
+      "type": "string"
+    },
+    "target_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+      "title": "Target Id",
+      "type": "string"
+    },
+    "target_kind": {
+      "enum": [
+        "world_reference",
+        "world_external_agent",
+        "mcp_replay",
+        "mcp_live_authorized"
+      ],
+      "title": "Target Kind",
+      "type": "string"
+    },
+    "target_version": {
+      "default": "1.0.0",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "title": "Target Version",
+      "type": "string"
+    },
+    "verification_oracle": {
+      "enum": [
+        "truth_oracle",
+        "protocol_oracle"
+      ],
+      "title": "Verification Oracle",
+      "type": "string"
+    }
+  },
+  "required": [
+    "campaign_name",
+    "target_id",
+    "target_kind",
+    "descriptor",
+    "allowed_faults",
+    "verification_oracle"
+  ],
+  "title": "CampaignSpec",
+  "type": "object"
+}

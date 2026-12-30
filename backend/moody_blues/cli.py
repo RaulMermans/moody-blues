@@ -54,6 +54,7 @@ from moody_blues.campaigns import commands as campaign_commands
 from moody_blues.config import Settings
 from moody_blues.connectivity import commands as connectivity_commands
 from moody_blues.contracts.sandbox import SandboxLimits, SandboxRequest
+from moody_blues.evidence import commands as evidence_commands
 from moody_blues.explorer.paths import (
     CHECKOUT_ROOT,
     LOCAL_ARTIFACTS,
@@ -998,6 +999,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     scenario_commands.add_parsers(sub)
     connectivity_commands.add_parsers(sub)
     campaign_commands.add_parsers(sub)
+    evidence_commands.add_parsers(sub)
     args = parser.parse_args(argv)
     color = sys.stdout.isatty() and not getattr(args, "no_color", False)
 
@@ -1053,6 +1055,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return connectivity_commands.run(args)
         case command if command in campaign_commands.COMMANDS:
             return campaign_commands.run(args)
+        case command if command in evidence_commands.COMMANDS:
+            return evidence_commands.run(args)
         case "live-budget":
             return live_budget(settings, args.import_report)
         case "investigator-preflight" | "investigator-demo" | "investigator-live":
