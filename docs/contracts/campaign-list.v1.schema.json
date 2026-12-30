@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "CampaignSummaryItem": {
+      "additionalProperties": false,
+      "properties": {
+        "campaign_id": {
+          "title": "Campaign Id",
+          "type": "string"
+        },
+        "campaign_name": {
+          "title": "Campaign Name",
+          "type": "string"
+        },
+        "delivered_fault_rules": {
+          "minimum": 0,
+          "title": "Delivered Fault Rules",
+          "type": "integer"
+        },
+        "executed_scenarios": {
+          "minimum": 0,
+          "title": "Executed Scenarios",
+          "type": "integer"
+        },
+        "oracle_kind": {
+          "title": "Oracle Kind",
+          "type": "string"
+        },
+        "planned_scenarios": {
+          "minimum": 0,
+          "title": "Planned Scenarios",
+          "type": "integer"
+        },
+        "reproduction_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reproduction Rate"
+        },
+        "scheduled_fault_rules": {
+          "minimum": 0,
+          "title": "Scheduled Fault Rules",
+          "type": "integer"
+        },
+        "signer_key_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Signer Key Id"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "strategy": {
+          "title": "Strategy",
+          "type": "string"
+        },
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "target_kind": {
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "unique_verified_failures": {
+          "minimum": 0,
+          "title": "Unique Verified Failures",
+          "type": "integer"
+        },
+        "verification_authority": {
+          "title": "Verification Authority",
+          "type": "string"
+        },
+        "verification_status": {
+          "title": "Verification Status",
+          "type": "string"
+        },
+        "visibility": {
+          "default": "private",
+          "enum": [
+            "public_demo",
+            "private"
+          ],
+          "title": "Visibility",
+          "type": "string"
+        }
+      },
+      "required": [
+        "campaign_id",
+        "campaign_name",
+        "status",
+        "strategy",
+        "target_id",
+        "target_kind",
+        "oracle_kind",
+        "executed_scenarios",
+        "planned_scenarios",
+        "delivered_fault_rules",
+        "scheduled_fault_rules",
+        "unique_verified_failures",
+        "verification_status",
+        "verification_authority"
+      ],
+      "title": "CampaignSummaryItem",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/campaign-list.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "access_role": {
+      "default": "public_demo",
+      "enum": [
+        "public_demo",
+        "campaign_reader",
+        "operator"
+      ],
+      "title": "Access Role",
+      "type": "string"
+    },
+    "campaigns": {
+      "items": {
+        "$ref": "#/$defs/CampaignSummaryItem"
+      },
+      "title": "Campaigns",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "moody_blues.campaign_list.v1",
+      "default": "moody_blues.campaign_list.v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "title": "CampaignListResponse",
+  "type": "object"
+}
