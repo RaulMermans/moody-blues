@@ -1,36 +1,43 @@
-"""Campaign orchestration, lifecycle persistence, recovery, reporting, and portable export.
+"""Campaign orchestration, transactional persistence, budget enforcement, and export.
 
 Reuses the existing World Engine, ExternalAgentTarget, MCP proxy runner, TruthOracle, and
 ProtocolOracle without introducing any parallel execution engine, proxy, or Oracle.
 
-Security & operational guarantees:
-- Execution bindings (external agent manifests, MCP cassettes, live targets, subprocess commands)
-  are supplied exclusively by the operator at runtime via ``OperatorExecutionBindings``, never
-  loaded automatically from imported evidence or persisted JSON.
-- Every completed run's evidence and updated ``CampaignState`` are persisted atomically before
-  the next scenario is scheduled.
-- Safe cancellation and interruption leave unfinished scenarios explicitly marked ``interrupted``
-  and never silently repeat live state-changing operations.
+Sprint 29 guarantees:
+- **Enforceable budgets (Section 3):** ``CampaignBudgetLedger`` reserves execution slots and
+  exclusive tool-call slices BEFORE scheduling sequential, parallel, or follow-up executions,
+  clamps each scenario's ``execution_boundaries`` to its reserved allowance, and NEVER silently
+  discards an execution that already occurred.
+- **Transactional persistence (Section 4):** ``TransactionalCampaignStore`` acquires an exclusive
+  non-blocking ``fcntl.flock`` lock, persists hash-chained ``journal.jsonl`` entries with ``fsync``,
+  commits ``runs/<run_id>.json`` and ``state.json`` BEFORE removing ``inflight/<run_id>.json``,
+  and replays valid orphaned evidence cleanly during crash recovery.
+- **Observed coverage accounting (Section 6):** Delivered fault rules, delivered fault kinds,
+  individual delivery events, and executed operations come strictly from observed runtime traces
+  and proxy ledgers—never inferred from planned fault schedules.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from time import perf_counter
 from typing import Any
 
 from moody_blues.campaigns.adaptive import (
     generate_candidate_pool,
     select_next_candidate,
     update_knowledge,
+)
+from moody_blues.campaigns.budget import (
+    BudgetReservation,
+    CampaignBudgetLedger,
+    ExecutionKind,
 )
 from moody_blues.campaigns.investigation import (
     ProbeOutcome,
@@ -45,6 +52,13 @@ from moody_blues.campaigns.signatures import (
     build_failure_signature,
     classify_failure,
 )
+from moody_blues.campaigns.store import (
+    CampaignLockError,
+    CrashHook,
+    TransactionalCampaignStore,
+    acquire_campaign_lock,
+    durable_write_json,
+)
 from moody_blues.contracts.campaigns import (
     CampaignEvidenceExport,
     CampaignKnowledgeState,
@@ -54,10 +68,12 @@ from moody_blues.contracts.campaigns import (
     CampaignState,
     CampaignStatus,
     CausalAttributionReport,
+    ExecutionIntentRecord,
     FailureSignature,
     MinimizationReport,
     SelectionDecision,
     SelectionScoreBreakdown,
+    TrustModel,
 )
 from moody_blues.contracts.mcp_proxy import WorkflowManifest
 from moody_blues.contracts.oracle import Verdict
@@ -79,6 +95,7 @@ from moody_blues.scenarios.generator import GeneratorConfig, generate_scenarios
 from moody_blues.scenarios.mcp_runner import (
     GeneratedMcpRunEvidence,
     McpSubprocessError,
+    command_sha256,
     execute_mcp_spec,
 )
 from moody_blues.scenarios.validator import ScenarioValidationError, validate_scenario_spec
@@ -88,6 +105,7 @@ from moody_blues.scenarios.world_adapter import (
     execute_world_spec,
 )
 from moody_blues.world.plugin import WorldPlugin
+from moody_blues.world.registry import config_sha256
 from moody_blues.world.registry import world_plugin as resolve_world_plugin
 
 
@@ -109,7 +127,23 @@ class OperatorExecutionBindings:
     allow_env: Sequence[str] = ()
     model_proposer: ProposalModelPort | None = None
     pause_after_runs: int | None = None
+    crash_hook: CrashHook | None = None
     extra_tags: dict[str, str] = field(default_factory=dict[str, str])
+
+
+@dataclass(frozen=True, slots=True)
+class _ExecutionObservation:
+    evidence: GeneratedRunEvidence | GeneratedMcpRunEvidence
+    tool_sequence: list[str]
+    executed_operations: list[str]
+    delivered_fault_kinds: list[str]
+    delivered_fault_rules: list[str]
+    delivered_fault_events: int
+    violated_rules: list[str]
+    evaluated_rules: list[str]
+    replay_downgraded: bool
+    trust_model: TrustModel
+    incomplete_observations: list[str]
 
 
 def _utc_now() -> datetime:
@@ -120,24 +154,38 @@ def _campaign_id_for(spec: CampaignSpec) -> str:
     return "cmp_" + spec.canonical_sha256()[:16]
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def load_campaign_state(campaign_dir: Path) -> CampaignState:
-    state_path = campaign_dir / "state.json"
-    if not state_path.is_file():
-        raise FileNotFoundError(f"campaign state not found: {state_path}")
-    return CampaignState.model_validate_json(state_path.read_text(encoding="utf-8"))
+    return TransactionalCampaignStore(campaign_dir).load_state()
 
 
 def save_campaign_state(campaign_dir: Path, state: CampaignState) -> Path:
-    state_path = campaign_dir / "state.json"
-    _atomic_write_json(state_path, state.model_dump(mode="json"))
-    return state_path
+    store = TransactionalCampaignStore(campaign_dir)
+    return store.commit_checkpoint(state)
+
+
+def _config_fingerprints(
+    spec: CampaignSpec,
+    bindings: OperatorExecutionBindings,
+    plugin: WorldPlugin | None,
+    bundle: AgentBundle | None,
+) -> dict[str, str]:
+    fps: dict[str, str] = {"campaign_spec_sha256": spec.canonical_sha256()}
+    if plugin is not None:
+        fps["world_config_sha256"] = config_sha256(plugin)
+    if bundle is not None:
+        fps["agent_manifest_sha256"] = bundle.manifest_sha256
+        fps["agent_bundle_sha256"] = bundle.sha256
+    if bindings.mcp_manifest_path is not None and bindings.mcp_manifest_path.is_file():
+        fps["mcp_manifest_sha256"] = _file_sha256(bindings.mcp_manifest_path)
+    if bindings.cassette_path is not None and bindings.cassette_path.is_file():
+        fps["cassette_sha256"] = _file_sha256(bindings.cassette_path)
+    if bindings.agent_command:
+        fps["agent_command_sha256"] = command_sha256(bindings.agent_command)
+    return fps
 
 
 def _resolve_world_and_manifest(
@@ -196,9 +244,9 @@ def _resolve_world_and_manifest(
 
 
 def create_campaign(spec: CampaignSpec, campaign_dir: Path) -> CampaignState:
-    """Create and persist a new campaign in ``created`` state."""
-    campaign_dir.mkdir(parents=True, exist_ok=True)
-    (campaign_dir / "runs").mkdir(parents=True, exist_ok=True)
+    """Create and durably persist a new campaign in ``created`` state."""
+    store = TransactionalCampaignStore(campaign_dir)
+    store.ensure_dirs()
     now = _utc_now()
     state = CampaignState(
         campaign_id=_campaign_id_for(spec),
@@ -207,7 +255,7 @@ def create_campaign(spec: CampaignSpec, campaign_dir: Path) -> CampaignState:
         updated_at_utc=now,
         spec=spec,
     )
-    save_campaign_state(campaign_dir, state)
+    store.commit_checkpoint(state)
     return state
 
 
@@ -218,7 +266,7 @@ def validate_campaign(
     campaign_dir: Path | None = None,
 ) -> CampaignState:
     """Validate campaign contracts, initial specs, and operator bindings before execution."""
-    plugin, manifest, _bundle = _resolve_world_and_manifest(state.spec, bindings)
+    plugin, manifest, bundle = _resolve_world_and_manifest(state.spec, bindings)
     for idx, initial in enumerate(state.spec.initial_specs):
         report = validate_scenario_spec(
             initial,
@@ -231,10 +279,36 @@ def validate_campaign(
             raise CampaignConfigurationError(
                 f"initial_specs[{idx}] ({initial.spec_id}) failed validation: {codes}"
             )
-    updated = state.model_copy(update={"status": "validated", "updated_at_utc": _utc_now()})
+    updated = state.model_copy(
+        update={
+            "status": "validated",
+            "updated_at_utc": _utc_now(),
+            "execution_config_fingerprints": _config_fingerprints(
+                state.spec, bindings, plugin, bundle
+            ),
+        }
+    )
     if campaign_dir is not None:
         save_campaign_state(campaign_dir, updated)
     return updated
+
+
+def _clamp_spec_boundaries(
+    spec: ComposableScenarioSpec, reservation: BudgetReservation
+) -> ComposableScenarioSpec:
+    """Clamp scenario execution boundaries to the reservation's exclusive allowance."""
+    bounded_tc = min(spec.execution_boundaries.max_tool_calls, reservation.tool_call_allowance)
+    bounded_wall = min(
+        spec.execution_boundaries.max_wall_seconds,
+        max(1.0, reservation.wall_seconds_allowance),
+    )
+    return spec.model_copy(
+        update={
+            "execution_boundaries": spec.execution_boundaries.model_copy(
+                update={"max_tool_calls": max(1, bounded_tc), "max_wall_seconds": bounded_wall}
+            )
+        }
+    )
 
 
 def _execute_one_spec(
@@ -245,22 +319,39 @@ def _execute_one_spec(
     bundle: AgentBundle | None,
     evidence_path_hint: str,
     cancel: threading.Event | None,
-) -> tuple[GeneratedRunEvidence | GeneratedMcpRunEvidence, list[str], list[str], list[str], bool]:
-    """Execute one scenario via the existing trusted world, external-agent, or MCP runner.
+    reservation: BudgetReservation | None = None,
+) -> _ExecutionObservation:
+    """Execute one scenario via the existing trusted world, external-agent, or MCP runner."""
+    effective_spec = (
+        _clamp_spec_boundaries(scenario_spec, reservation)
+        if reservation is not None
+        else scenario_spec
+    )
 
-    Returns ``(evidence, tool_sequence, violated_rules, evaluated_rules, replay_downgraded)``.
-    """
     if campaign.target_kind == "world_reference":
         exec_name = bindings.executor_name or campaign.target_id
         ev, report = execute_world_spec(
-            scenario_spec,
+            effective_spec,
             exec_name,
             evidence_path_hint=evidence_path_hint,
         )
         tool_seq = [t.tool for t in report.tool_trace]
         violated = [str(i) for i in report.oracle.invariants_violated]
-        evaluated = list(scenario_spec.verification.invariants) or violated
-        return ev, tool_seq, violated, evaluated, False
+        evaluated = list(effective_spec.verification.invariants) or violated
+        incomp = [n for n in ev.uncertainty_notes if "never delivered" in n or "INCONCLUSIVE" in n]
+        return _ExecutionObservation(
+            evidence=ev,
+            tool_sequence=tool_seq,
+            executed_operations=list(ev.executed_operations),
+            delivered_fault_kinds=list(ev.delivered_fault_kinds),
+            delivered_fault_rules=list(ev.delivered_fault_rules),
+            delivered_fault_events=ev.delivered_faults,
+            violated_rules=violated,
+            evaluated_rules=evaluated,
+            replay_downgraded=False,
+            trust_model=ev.trust_model,
+            incomplete_observations=incomp,
+        )
 
     if campaign.target_kind == "world_external_agent":
         if bindings.agent_manifest_path is None or bindings.session_runner is None:
@@ -268,7 +359,7 @@ def _execute_one_spec(
                 "world_external_agent execution requires agent_manifest_path and session_runner"
             )
         ev, result = execute_external_world_spec(
-            scenario_spec,
+            effective_spec,
             bindings.agent_manifest_path,
             runner=bindings.session_runner,
             evidence_path_hint=evidence_path_hint,
@@ -276,13 +367,26 @@ def _execute_one_spec(
         )
         tool_seq = [t.tool for t in result.world_trace]
         violated = [str(i) for i in result.oracle.invariants_violated]
-        evaluated = list(scenario_spec.verification.invariants) or violated
-        return ev, tool_seq, violated, evaluated, False
+        evaluated = list(effective_spec.verification.invariants) or violated
+        incomp = [n for n in ev.uncertainty_notes if "never delivered" in n or "INCONCLUSIVE" in n]
+        return _ExecutionObservation(
+            evidence=ev,
+            tool_sequence=tool_seq,
+            executed_operations=list(ev.executed_operations),
+            delivered_fault_kinds=list(ev.delivered_fault_kinds),
+            delivered_fault_rules=list(ev.delivered_fault_rules),
+            delivered_fault_events=ev.delivered_faults,
+            violated_rules=violated,
+            evaluated_rules=evaluated,
+            replay_downgraded=False,
+            trust_model=ev.trust_model,
+            incomplete_observations=incomp,
+        )
 
     if bindings.mcp_manifest_path is None:
         raise CampaignConfigurationError("MCP execution requires mcp_manifest_path")
     mcp_ev, _proxy_bundle = execute_mcp_spec(
-        scenario_spec,
+        effective_spec,
         manifest_path=bindings.mcp_manifest_path,
         agent_command=bindings.agent_command,
         cassette_path=bindings.cassette_path,
@@ -291,17 +395,34 @@ def _execute_one_spec(
         authorized_env=campaign.authorized_env,
         allow_env=bindings.allow_env,
         evidence_path_hint=evidence_path_hint,
+        timeout_seconds=effective_spec.execution_boundaries.max_wall_seconds,
         cancel=cancel,
     )
     proto = mcp_ev.protocol_report
     violated = [k.value for k, v in proto.checks.items() if v.value == "violated"]
     evaluated = [k.value for k, v in proto.checks.items() if v.value != "undetermined"]
-    tool_seq = sorted(proto.faults_delivered.keys()) if proto.faults_delivered else []
     replay_downgraded = any(
         "replay" in note.lower() or "undetermined" in note.lower()
         for note in mcp_ev.uncertainty_notes
     )
-    return mcp_ev, tool_seq, violated, evaluated, replay_downgraded
+    incomp = [
+        f"undetermined_check:{k.value}"
+        for k, v in proto.checks.items()
+        if v.value == "undetermined"
+    ]
+    return _ExecutionObservation(
+        evidence=mcp_ev,
+        tool_sequence=list(mcp_ev.executed_operations),
+        executed_operations=list(mcp_ev.executed_operations),
+        delivered_fault_kinds=list(mcp_ev.delivered_fault_kinds),
+        delivered_fault_rules=list(mcp_ev.delivered_fault_rules),
+        delivered_fault_events=mcp_ev.delivered_faults,
+        violated_rules=violated,
+        evaluated_rules=evaluated,
+        replay_downgraded=replay_downgraded,
+        trust_model=mcp_ev.trust_model,
+        incomplete_observations=incomp,
+    )
 
 
 def _build_static_queue(
@@ -316,7 +437,6 @@ def _build_static_queue(
             (s, "initial_suite", f"fixed initial scenario {s.spec_id}")
             for s in campaign.initial_specs[: campaign.budget.max_scenarios]
         ]
-    # Fallback to deterministic single-fault baseline if no initial_specs were provided.
     descriptor = campaign.descriptor
     env_spec = EnvironmentSpec(
         kind=descriptor.kind,
@@ -371,7 +491,9 @@ def _rebuild_tracker(state: CampaignState) -> ScenarioCoverageTracker:
         if run.status == "completed":
             tracker.record_execution(
                 scheduled_faults=run.scheduled_faults,
-                delivered_faults=run.delivered_faults,
+                delivered_faults=len(run.delivered_fault_rules)
+                if run.delivered_fault_rules
+                else min(run.delivered_faults, run.scheduled_faults),
                 executed_operations=run.executed_operations,
                 delivered_fault_kinds=run.delivered_fault_kinds,
                 verified_rules=run.invariants_or_checks_evaluated,
@@ -379,59 +501,39 @@ def _rebuild_tracker(state: CampaignState) -> ScenarioCoverageTracker:
     return tracker
 
 
-def recover_campaign(campaign_dir: Path) -> CampaignState:
-    """Safely recover a campaign that crashed or was interrupted mid-run.
-
-    Marks any in-flight scenario explicitly as ``interrupted`` without silently re-executing it,
-    and transitions the campaign to ``interrupted`` ready for operator inspection or resume.
-    """
-    state = load_campaign_state(campaign_dir)
-    inflight_path = campaign_dir / "inflight.json"
-    runs = list(state.runs)
-    changed = False
-
-    if inflight_path.is_file():
-        raw = json.loads(inflight_path.read_text(encoding="utf-8"))
-        spec = ComposableScenarioSpec.model_validate(raw["spec"])
-        run_index = int(raw["run_index"])
-        run_id = str(raw["run_id"])
-        if not any(r.run_id == run_id for r in runs):
-            runs.append(
-                CampaignRunRecord(
-                    run_index=run_index,
-                    run_id=run_id,
-                    spec_id=spec.spec_id,
-                    spec_sha256=spec.canonical_sha256(),
-                    status="interrupted",
-                    verdict=None,
-                    oracle_kind=state.spec.verification_oracle,
-                    scheduled_faults=len(spec.fault_schedule.entries),
-                    delivered_faults=0,
-                    scheduled_fault_rules=[e.rule_id for e in spec.fault_schedule.entries],
-                    fault_combination=combination_label(spec),
-                    tool_calls=0,
-                    duration_ms=0.0,
-                    failure_classification="infrastructure_failure",
-                    error_message=(
-                        "Scenario was in flight when campaign stopped; not silently repeated."
-                    ),
-                    spec=spec,
-                )
-            )
-        inflight_path.unlink(missing_ok=True)
-        changed = True
-
-    if state.status == "running" or changed:
-        state = state.model_copy(
-            update={
-                "status": "interrupted",
-                "runs": runs,
-                "updated_at_utc": _utc_now(),
-                "stop_reason": state.stop_reason or "recovered_after_interruption",
-            }
+def _ledger_from_state(state: CampaignState) -> CampaignBudgetLedger:
+    acct = state.budget_accounting
+    if acct is not None:
+        return CampaignBudgetLedger(
+            state.spec.budget,
+            target_kind=state.spec.target_kind,
+            initial_primary_executions=acct.primary_executions,
+            initial_reproduction_executions=acct.reproduction_executions,
+            initial_investigation_probes=acct.investigation_probes,
+            initial_minimization_executions=acct.minimization_executions,
+            initial_primary_tool_calls=acct.primary_tool_calls,
+            initial_followup_tool_calls=acct.followup_tool_calls,
+            initial_model_calls=acct.model_calls_used,
+            initial_estimated_cost_usd=acct.estimated_inference_cost_usd,
+            initial_elapsed_seconds=state.elapsed_seconds,
         )
-        save_campaign_state(campaign_dir, state)
-    return state
+    primary_tc = sum(r.tool_calls for r in state.runs if r.status == "completed")
+    followup_tc = max(0, state.total_tool_calls - primary_tc)
+    return CampaignBudgetLedger(
+        state.spec.budget,
+        target_kind=state.spec.target_kind,
+        initial_primary_executions=len(state.runs),
+        initial_primary_tool_calls=primary_tc,
+        initial_followup_tool_calls=followup_tc,
+        initial_model_calls=state.model_calls_used,
+        initial_elapsed_seconds=state.elapsed_seconds,
+    )
+
+
+def recover_campaign(campaign_dir: Path) -> CampaignState:
+    """Safely recover a campaign that crashed or was interrupted mid-run."""
+    with acquire_campaign_lock(campaign_dir):
+        return TransactionalCampaignStore(campaign_dir).recover()
 
 
 def _select_step_scenario(
@@ -446,9 +548,9 @@ def _select_step_scenario(
     plugin: WorldPlugin | None,
     manifest: WorkflowManifest | None,
     proposer: ProposalModelPort | None,
-    model_calls_used: int,
-) -> tuple[ComposableScenarioSpec | None, SelectionDecision | None, CampaignKnowledgeState, int]:
-    """Choose the next scenario and return updated knowledge and model call count."""
+    ledger: CampaignBudgetLedger,
+) -> tuple[ComposableScenarioSpec | None, SelectionDecision | None, CampaignKnowledgeState]:
+    """Choose the next scenario and return updated knowledge."""
     if static_queue:
         cand_spec, src, rsn = static_queue.pop(0)
         if campaign.strategy == "trace_aware" and knowledge.observed_traces and step_index > 1:
@@ -475,10 +577,10 @@ def _select_step_scenario(
             proposal_source="initial_suite" if src == "initial_suite" else "deterministic",
             scores=SelectionScoreBreakdown(),
         )
-        return cand_spec, decision, knowledge, model_calls_used
+        return cand_spec, decision, knowledge
 
     if not is_adaptive:
-        return None, None, knowledge, model_calls_used
+        return None, None, knowledge
 
     raw_pool = generate_candidate_pool(
         campaign,
@@ -493,9 +595,8 @@ def _select_step_scenario(
     if (
         campaign.strategy == "model_assisted"
         and proposer is not None
-        and model_calls_used < campaign.budget.max_model_calls
+        and ledger.reserve_model_call()
     ):
-        model_calls_used += 1
         prop_res = request_validated_model_proposals(
             model=proposer,
             campaign=campaign,
@@ -527,8 +628,129 @@ def _select_step_scenario(
         world_plugin=plugin,
     )
     if picked is None:
-        return None, None, knowledge, model_calls_used
-    return picked[0], picked[1], knowledge, model_calls_used
+        return None, None, knowledge
+    return picked[0], picked[1], knowledge
+
+
+def _build_run_record(
+    *,
+    run_index: int,
+    run_id: str,
+    spec: ComposableScenarioSpec,
+    campaign: CampaignSpec,
+    obs: _ExecutionObservation,
+    ev_file: Path,
+    campaign_dir: Path,
+    decision: SelectionDecision,
+    sig: FailureSignature | None,
+    fclass: Any,
+) -> CampaignRunRecord:
+    scheduled_rules = [e.rule_id for e in spec.fault_schedule.entries]
+    deliv_rules = list(obs.delivered_fault_rules)
+    return CampaignRunRecord(
+        run_index=run_index,
+        run_id=run_id,
+        spec_id=spec.spec_id,
+        spec_sha256=spec.canonical_sha256(),
+        status="completed",
+        verdict=obs.evidence.verdict,
+        oracle_kind=campaign.verification_oracle,
+        scheduled_faults=obs.evidence.scheduled_faults,
+        delivered_faults=len(deliv_rules)
+        if deliv_rules
+        else min(obs.delivered_fault_events, obs.evidence.scheduled_faults),
+        delivered_fault_events=obs.delivered_fault_events,
+        scheduled_fault_rules=scheduled_rules,
+        delivered_fault_rules=deliv_rules,
+        delivered_fault_kinds=list(obs.delivered_fault_kinds),
+        executed_operations=list(obs.executed_operations),
+        invariants_or_checks_violated=list(obs.violated_rules),
+        invariants_or_checks_evaluated=list(obs.evaluated_rules),
+        incomplete_observations=list(obs.incomplete_observations),
+        trust_model=obs.trust_model,
+        fault_combination=combination_label(spec),
+        tool_calls=obs.evidence.tool_calls,
+        duration_ms=obs.evidence.duration_ms,
+        failure_signature_id=sig.signature_id if sig is not None else None,
+        failure_classification=fclass,
+        evidence_file=str(ev_file.relative_to(campaign_dir)),
+        selection=decision,
+        spec=spec,
+    )
+
+
+def _make_budgeted_probe(
+    *,
+    kind: ExecutionKind,
+    base_run_id: str,
+    campaign: CampaignSpec,
+    bindings: OperatorExecutionBindings,
+    bundle: AgentBundle | None,
+    ledger: CampaignBudgetLedger,
+    store: TransactionalCampaignStore,
+    intents: list[ExecutionIntentRecord],
+    cancel: threading.Event | None,
+) -> Any:
+    probe_counter = [0]
+
+    def _probe(cand_spec: ComposableScenarioSpec) -> ProbeOutcome:
+        res, _reason = ledger.reserve_execution(
+            kind,
+            requested_tool_calls=cand_spec.execution_boundaries.max_tool_calls,
+            requested_wall_seconds=cand_spec.execution_boundaries.max_wall_seconds,
+        )
+        if res is None:
+            return ProbeOutcome(
+                verdict=Verdict.INCONCLUSIVE,
+                delivered_faults=0,
+                invariants_or_checks_violated=[],
+                tool_calls=0,
+            )
+        probe_counter[0] += 1
+        probe_run_id = f"{base_run_id}_{kind[:4]}_{probe_counter[0]:02d}"
+        intent = ExecutionIntentRecord(
+            intent_id=f"int_{probe_run_id}",
+            run_id=probe_run_id,
+            kind=kind,
+            spec_id=cand_spec.spec_id,
+            spec_sha256=cand_spec.canonical_sha256(),
+            reserved_tool_calls=res.tool_call_allowance,
+            recorded_at_utc=_utc_now(),
+            status="pending",
+        )
+        intents.append(intent)
+        store.record_intent(intent=intent, run_index=0, spec=cand_spec)
+        try:
+            obs = _execute_one_spec(
+                cand_spec,
+                campaign=campaign,
+                bindings=bindings,
+                bundle=bundle,
+                evidence_path_hint=f"probe-{probe_run_id}.json",
+                cancel=cancel,
+                reservation=res,
+            )
+            ledger.settle(res, actual_tool_calls=obs.evidence.tool_calls, executed=True)
+            intents[-1] = intent.model_copy(update={"status": "committed"})
+            store.clear_inflight(probe_run_id)
+            return ProbeOutcome(
+                verdict=obs.evidence.verdict,
+                delivered_faults=obs.delivered_fault_events,
+                invariants_or_checks_violated=list(obs.violated_rules),
+                tool_calls=obs.evidence.tool_calls,
+            )
+        except (McpSubprocessError, ScenarioValidationError, ValueError):
+            ledger.settle(res, actual_tool_calls=0, executed=True)
+            intents[-1] = intent.model_copy(update={"status": "failed"})
+            store.clear_inflight(probe_run_id)
+            return ProbeOutcome(
+                verdict=Verdict.INCONCLUSIVE,
+                delivered_faults=0,
+                invariants_or_checks_violated=[],
+                tool_calls=0,
+            )
+
+    return _probe
 
 
 def _run_failure_followups(
@@ -537,32 +759,45 @@ def _run_failure_followups(
     sig: FailureSignature,
     next_spec: ComposableScenarioSpec,
     run_id: str,
-    probe: Any,
+    bindings: OperatorExecutionBindings,
+    bundle: AgentBundle | None,
     plugin: WorldPlugin | None,
     manifest: WorkflowManifest | None,
     knowledge: CampaignKnowledgeState,
-    total_tool_calls: int,
+    ledger: CampaignBudgetLedger,
+    store: TransactionalCampaignStore,
+    intents: list[ExecutionIntentRecord],
+    cancel: threading.Event | None,
 ) -> tuple[
     FailureSignature,
     CampaignKnowledgeState,
     list[CausalAttributionReport],
     list[MinimizationReport],
-    int,
 ]:
-    """Execute bounded reproduction, causal attribution, and optional minimization."""
+    """Execute budgeted reproduction, causal attribution, and optional minimization."""
     new_attrs: list[CausalAttributionReport] = []
     new_mins: list[MinimizationReport] = []
 
-    if campaign.reproduction.investigate_causality:
-        attr, extra_calls = investigate_failure(
+    if campaign.reproduction.investigate_causality and ledger.remaining_tool_calls() > 0:
+        attr_probe = _make_budgeted_probe(
+            kind="attribution",
+            base_run_id=run_id,
+            campaign=campaign,
+            bindings=bindings,
+            bundle=bundle,
+            ledger=ledger,
+            store=store,
+            intents=intents,
+            cancel=cancel,
+        )
+        attr, _extra = investigate_failure(
             signature=sig,
             original_spec=next_spec,
             original_run_id=run_id,
-            probe=probe,
+            probe=attr_probe,
             world_plugin=plugin,
             manifest=manifest,
         )
-        total_tool_calls += extra_calls
         new_attrs.append(attr)
         sig = sig.model_copy(
             update={"classification": attr.classification, "reproduced": attr.reproduced}
@@ -570,9 +805,19 @@ def _run_failure_followups(
         repro_map = dict(knowledge.reproduction_outcomes)
         repro_map[sig.signature_id] = attr.reproduced
         knowledge = knowledge.model_copy(update={"reproduction_outcomes": repro_map})
-    elif campaign.reproduction.reproduce_failures:
-        repro_out = probe(next_spec)
-        total_tool_calls += repro_out.tool_calls
+    elif campaign.reproduction.reproduce_failures and ledger.remaining_tool_calls() > 0:
+        repro_probe = _make_budgeted_probe(
+            kind="reproduction",
+            base_run_id=run_id,
+            campaign=campaign,
+            bindings=bindings,
+            bundle=bundle,
+            ledger=ledger,
+            store=store,
+            intents=intents,
+            cancel=cancel,
+        )
+        repro_out = repro_probe(next_spec)
         repro_ok = repro_out.verdict is Verdict.VIOLATION
         sig = sig.model_copy(update={"reproduced": repro_ok})
         repro_map = dict(knowledge.reproduction_outcomes)
@@ -582,23 +827,36 @@ def _run_failure_followups(
     if (
         campaign.reproduction.minimize_failures
         and sig.reproduced is not False
-        and total_tool_calls < campaign.budget.max_tool_calls
+        and ledger.remaining_tool_calls() > 0
     ):
-        min_rep, min_calls = minimize_failure(
+        min_probe = _make_budgeted_probe(
+            kind="minimization",
+            base_run_id=run_id,
+            campaign=campaign,
+            bindings=bindings,
+            bundle=bundle,
+            ledger=ledger,
+            store=store,
+            intents=intents,
+            cancel=cancel,
+        )
+        min_rep, _min_calls = minimize_failure(
             signature=sig,
             original_spec=next_spec,
             original_run_id=run_id,
-            probe=probe,
-            max_attempts=campaign.reproduction.max_minimization_attempts,
+            probe=min_probe,
+            max_attempts=min(
+                campaign.reproduction.max_minimization_attempts,
+                campaign.budget.max_minimization_attempts,
+            ),
             world_plugin=plugin,
             manifest=manifest,
         )
-        total_tool_calls += min_calls
         new_mins.append(min_rep)
         if min_rep.reduction_achieved:
             sig = sig.model_copy(update={"minimized_spec_sha256": min_rep.minimized_spec_sha256})
 
-    return sig, knowledge, new_attrs, new_mins, total_tool_calls
+    return sig, knowledge, new_attrs, new_mins
 
 
 def _run_parallel_batch(
@@ -607,157 +865,214 @@ def _run_parallel_batch(
     campaign: CampaignSpec,
     bindings: OperatorExecutionBindings,
     bundle: AgentBundle | None,
-    campaign_dir: Path,
-    runs_dir: Path,
-    batch: Sequence[tuple[ComposableScenarioSpec, str, str]],
+    store: TransactionalCampaignStore,
+    queue: list[tuple[ComposableScenarioSpec, str, str]],
     tracker: ScenarioCoverageTracker,
     executed_keys: set[str],
-    started_mono: float,
+    ledger: CampaignBudgetLedger,
     cancel: threading.Event | None,
 ) -> CampaignState:
-    """Execute a bounded parallel batch for non-adaptive world reference campaigns."""
+    """Execute budgeted concurrent waves without overspending or discarding executed runs."""
     runs = list(state.runs)
+    intents = list(state.intents)
     knowledge = state.knowledge
-    total_tool_calls = state.total_tool_calls
-    base_elapsed = state.elapsed_seconds
     final_status: CampaignStatus = "completed"
     stop_reason: str | None = "completed_plan"
+    pending = list(queue)
 
-    def _exec_worker(
-        item: tuple[int, ComposableScenarioSpec, str, str],
-    ) -> tuple[
-        int,
-        ComposableScenarioSpec,
-        str,
-        str,
-        GeneratedRunEvidence | GeneratedMcpRunEvidence,
-        list[str],
-        list[str],
-        list[str],
-        bool,
-    ]:
-        idx, sp, src, rsn = item
-        ev, seq, viol, evald, rd = _execute_one_spec(
-            sp,
-            campaign=campaign,
-            bindings=bindings,
-            bundle=bundle,
-            evidence_path_hint=str(runs_dir / f"run_{idx:03d}.json"),
-            cancel=cancel,
-        )
-        return idx, sp, src, rsn, ev, seq, viol, evald, rd
-
-    indexed = [
-        (len(runs) + offset + 1, sp, src, rsn) for offset, (sp, src, rsn) in enumerate(batch)
-    ]
-    with ThreadPoolExecutor(max_workers=campaign.budget.concurrency_limit) as pool:
-        results = list(pool.map(_exec_worker, indexed))
-
-    for run_idx, sp, src, rsn, ev, seq, viol, evald, rd in results:
-        if total_tool_calls >= campaign.budget.max_tool_calls:
-            final_status = "budget_exhausted"
-            stop_reason = "max_tool_calls_reached"
+    while pending:
+        if cancel is not None and cancel.is_set():
+            final_status = "cancelled"
+            stop_reason = "operator_cancelled"
             break
-        run_id = f"run_{run_idx:03d}_{sp.canonical_sha256()[:8]}"
-        ev_file = runs_dir / f"{run_id}.json"
-        _atomic_write_json(ev_file, ev.model_dump(mode="json"))
-        total_tool_calls += ev.tool_calls
-        executed_keys.add(semantic_key(sp))
-        tracker.record_spec(sp)
-        deliv_kinds = (
-            sorted({e.fault_kind for e in sp.fault_schedule.entries})
-            if ev.delivered_faults > 0
-            else []
-        )
-        tracker.record_execution(
-            scheduled_faults=ev.scheduled_faults,
-            delivered_faults=ev.delivered_faults,
-            executed_operations=seq,
-            delivered_fault_kinds=deliv_kinds,
-            verified_rules=evald,
-        )
-        combo = combination_label(sp)
-        fclass = (
-            classify_failure(
-                verdict=ev.verdict,
-                status="completed",
-                scheduled_faults=ev.scheduled_faults,
-                delivered_faults=ev.delivered_faults,
-                replay_downgraded=rd,
-            )
-            if ev.verdict is not Verdict.PASS
-            else None
-        )
-        sig: FailureSignature | None = None
-        if ev.verdict is Verdict.VIOLATION and fclass is not None:
-            sig = build_failure_signature(
-                target_id=campaign.target_id,
-                environment_id=campaign.descriptor.environment_id,
-                oracle_kind=campaign.verification_oracle,
-                invariants_or_checks=viol,
-                fault_combination=combo,
-                classification=fclass,
-                run_id=run_id,
-            )
-        sel = SelectionDecision(
-            step_index=run_idx,
-            spec_id=sp.spec_id,
-            spec_sha256=sp.canonical_sha256(),
-            strategy=campaign.strategy,
-            reason=rsn[:400],
-            proposal_source="initial_suite" if src == "initial_suite" else "deterministic",
-            scores=SelectionScoreBreakdown(),
-        )
-        rec = CampaignRunRecord(
-            run_index=run_idx,
-            run_id=run_id,
-            spec_id=sp.spec_id,
-            spec_sha256=sp.canonical_sha256(),
-            status="completed",
-            verdict=ev.verdict,
-            oracle_kind=campaign.verification_oracle,
-            scheduled_faults=ev.scheduled_faults,
-            delivered_faults=ev.delivered_faults,
-            scheduled_fault_rules=[e.rule_id for e in sp.fault_schedule.entries],
-            delivered_fault_kinds=deliv_kinds,
-            executed_operations=sorted(set(seq)),
-            invariants_or_checks_violated=viol,
-            invariants_or_checks_evaluated=evald,
-            fault_combination=combo,
-            tool_calls=ev.tool_calls,
-            duration_ms=ev.duration_ms,
-            failure_signature_id=sig.signature_id if sig is not None else None,
-            failure_classification=fclass,
-            evidence_file=str(ev_file.relative_to(campaign_dir)),
-            selection=sel,
-            spec=sp,
-        )
-        runs.append(rec)
-        knowledge = update_knowledge(knowledge, rec, tool_sequence=seq, signature=sig)
-        state = state.model_copy(
-            update={
-                "status": "running",
-                "updated_at_utc": _utc_now(),
-                "runs": runs,
-                "knowledge": knowledge,
-                "total_tool_calls": total_tool_calls,
-                "elapsed_seconds": round(base_elapsed + (perf_counter() - started_mono), 3),
-            }
-        )
-        save_campaign_state(campaign_dir, state)
 
+        reason_now = ledger.exhaustion_reason("primary")
+        if reason_now is not None:
+            final_status = (
+                "completed" if reason_now == "max_scenarios_reached" else "budget_exhausted"
+            )
+            stop_reason = reason_now
+            break
+
+        wave_size = min(len(pending), campaign.budget.concurrency_limit)
+        wave_specs = pending[:wave_size]
+        reservations = ledger.reserve_parallel_batch(
+            len(wave_specs),
+            per_spec_requested_tool_calls=[
+                sp.execution_boundaries.max_tool_calls for sp, _, _ in wave_specs
+            ],
+            per_spec_requested_wall=[
+                sp.execution_boundaries.max_wall_seconds for sp, _, _ in wave_specs
+            ],
+        )
+        if not reservations:
+            reason_after = ledger.exhaustion_reason("primary") or "max_tool_calls_reached"
+            final_status = (
+                "completed" if reason_after == "max_scenarios_reached" else "budget_exhausted"
+            )
+            stop_reason = reason_after
+            break
+
+        scheduled_items: list[
+            tuple[
+                int, str, ComposableScenarioSpec, str, str, BudgetReservation, ExecutionIntentRecord
+            ]
+        ] = []
+        for offset, res in enumerate(reservations):
+            sp, src, rsn = pending.pop(0)
+            run_idx = len(runs) + offset + 1
+            run_id = f"run_{run_idx:03d}_{sp.canonical_sha256()[:8]}"
+            intent = ExecutionIntentRecord(
+                intent_id=f"int_{run_id}",
+                run_id=run_id,
+                kind="primary",
+                spec_id=sp.spec_id,
+                spec_sha256=sp.canonical_sha256(),
+                reserved_tool_calls=res.tool_call_allowance,
+                recorded_at_utc=_utc_now(),
+                status="pending",
+            )
+            intents.append(intent)
+            store.record_intent(intent=intent, run_index=run_idx, spec=sp)
+            scheduled_items.append((run_idx, run_id, sp, src, rsn, res, intent))
+
+        def _exec_worker(
+            item: tuple[
+                int,
+                str,
+                ComposableScenarioSpec,
+                str,
+                str,
+                BudgetReservation,
+                ExecutionIntentRecord,
+            ],
+        ) -> tuple[
+            int,
+            str,
+            ComposableScenarioSpec,
+            str,
+            str,
+            BudgetReservation,
+            ExecutionIntentRecord,
+            _ExecutionObservation,
+        ]:
+            idx, rid, sp, src, rsn, res, intent = item
+            obs = _execute_one_spec(
+                sp,
+                campaign=campaign,
+                bindings=bindings,
+                bundle=bundle,
+                evidence_path_hint=str(store.runs_dir / f"{rid}.json"),
+                cancel=cancel,
+                reservation=res,
+            )
+            return idx, rid, sp, src, rsn, res, intent, obs
+
+        with ThreadPoolExecutor(max_workers=len(scheduled_items)) as pool:
+            results = list(pool.map(_exec_worker, scheduled_items))
+
+        # Persist EVERY executed run unconditionally—never discard work that already ran.
+        for run_idx, run_id, sp, src, rsn, res, intent, obs in results:
+            ledger.settle(res, actual_tool_calls=obs.evidence.tool_calls, executed=True)
+            ev_file = store.commit_evidence(run_id, obs.evidence.model_dump(mode="json"))
+            executed_keys.add(semantic_key(sp))
+            tracker.record_spec(sp)
+            tracker.record_execution(
+                scheduled_faults=obs.evidence.scheduled_faults,
+                delivered_faults=len(obs.delivered_fault_rules)
+                if obs.delivered_fault_rules
+                else min(obs.delivered_fault_events, obs.evidence.scheduled_faults),
+                executed_operations=obs.executed_operations,
+                delivered_fault_kinds=obs.delivered_fault_kinds,
+                verified_rules=obs.evaluated_rules,
+            )
+            combo = combination_label(sp)
+            fclass = (
+                classify_failure(
+                    verdict=obs.evidence.verdict,
+                    status="completed",
+                    scheduled_faults=obs.evidence.scheduled_faults,
+                    delivered_faults=obs.delivered_fault_events,
+                    replay_downgraded=obs.replay_downgraded,
+                )
+                if obs.evidence.verdict is not Verdict.PASS
+                else None
+            )
+            sig: FailureSignature | None = None
+            if obs.evidence.verdict is Verdict.VIOLATION and fclass is not None:
+                sig = build_failure_signature(
+                    target_id=campaign.target_id,
+                    environment_id=campaign.descriptor.environment_id,
+                    oracle_kind=campaign.verification_oracle,
+                    invariants_or_checks=obs.violated_rules,
+                    fault_combination=combo,
+                    classification=fclass,
+                    run_id=run_id,
+                )
+            sel = SelectionDecision(
+                step_index=run_idx,
+                spec_id=sp.spec_id,
+                spec_sha256=sp.canonical_sha256(),
+                strategy=campaign.strategy,
+                reason=rsn[:400],
+                proposal_source="initial_suite" if src == "initial_suite" else "deterministic",
+                scores=SelectionScoreBreakdown(),
+            )
+            rec = _build_run_record(
+                run_index=run_idx,
+                run_id=run_id,
+                spec=sp,
+                campaign=campaign,
+                obs=obs,
+                ev_file=ev_file,
+                campaign_dir=store.campaign_dir,
+                decision=sel,
+                sig=sig,
+                fclass=fclass,
+            )
+            runs.append(rec)
+            intents = [
+                i.model_copy(update={"status": "committed"})
+                if i.intent_id == intent.intent_id
+                else i
+                for i in intents
+            ]
+            knowledge = update_knowledge(
+                knowledge, rec, tool_sequence=obs.tool_sequence, signature=sig
+            )
+            snap = ledger.snapshot()
+            state = state.model_copy(
+                update={
+                    "status": "running",
+                    "updated_at_utc": _utc_now(),
+                    "runs": runs,
+                    "intents": intents,
+                    "knowledge": knowledge,
+                    "total_tool_calls": snap.total_tool_calls,
+                    "elapsed_seconds": snap.elapsed_seconds,
+                    "model_calls_used": snap.model_calls_used,
+                    "budget_accounting": snap,
+                }
+            )
+            store.commit_checkpoint(state)
+            store.clear_inflight(run_id)
+
+    snap = ledger.snapshot()
     state = state.model_copy(
         update={
             "status": final_status,
             "updated_at_utc": _utc_now(),
             "runs": runs,
+            "intents": intents,
             "knowledge": knowledge,
-            "total_tool_calls": total_tool_calls,
-            "elapsed_seconds": round(base_elapsed + (perf_counter() - started_mono), 3),
+            "total_tool_calls": snap.total_tool_calls,
+            "elapsed_seconds": snap.elapsed_seconds,
+            "model_calls_used": snap.model_calls_used,
+            "budget_accounting": snap,
             "stop_reason": stop_reason,
         }
     )
-    save_campaign_state(campaign_dir, state)
+    store.commit_checkpoint(state)
     return state
 
 
@@ -768,7 +1083,18 @@ def run_campaign(
     campaign_dir: Path,
     cancel: threading.Event | None = None,
 ) -> CampaignState:
-    """Execute (or resume) a validated campaign with checkpointed persistence and hard budgets."""
+    """Execute (or resume) a validated campaign with exclusive lock, budgets & crash safety."""
+    with acquire_campaign_lock(campaign_dir):
+        return _run_campaign_locked(state, bindings, campaign_dir=campaign_dir, cancel=cancel)
+
+
+def _run_campaign_locked(
+    state: CampaignState,
+    bindings: OperatorExecutionBindings,
+    *,
+    campaign_dir: Path,
+    cancel: threading.Event | None = None,
+) -> CampaignState:
     if state.status in ("completed", "cancelled"):
         return state
     if state.status == "created":
@@ -778,34 +1104,33 @@ def run_campaign(
 
     plugin, manifest, bundle = _resolve_world_and_manifest(state.spec, bindings)
     campaign = state.spec
-    runs_dir = campaign_dir / "runs"
-    runs_dir.mkdir(parents=True, exist_ok=True)
-    inflight_path = campaign_dir / "inflight.json"
+    store = TransactionalCampaignStore(campaign_dir, crash_hook=bindings.crash_hook)
+    store.ensure_dirs()
 
-    # Recover any leftover inflight marker safely without silently repeating live calls.
-    if inflight_path.is_file():
-        state = recover_campaign(campaign_dir)
+    if store.has_pending_inflight():
+        state = store.recover()
 
+    cfg_fps = _config_fingerprints(campaign, bindings, plugin, bundle)
+    ledger = _ledger_from_state(state)
     state = state.model_copy(
-        update={"status": "running", "updated_at_utc": _utc_now(), "stop_reason": None}
+        update={
+            "status": "running",
+            "updated_at_utc": _utc_now(),
+            "execution_config_fingerprints": cfg_fps,
+            "budget_accounting": ledger.snapshot(),
+            "stop_reason": None,
+        }
     )
-    save_campaign_state(campaign_dir, state)
+    store.commit_checkpoint(state)
 
     tracker = _rebuild_tracker(state)
     executed_keys: set[str] = {semantic_key(r.spec) for r in state.runs}
     knowledge = state.knowledge
     runs = list(state.runs)
+    intents = list(state.intents)
     attributions = list(state.attributions)
     minimizations = list(state.minimizations)
-    total_tool_calls = state.total_tool_calls
-    model_calls_used = state.model_calls_used
-    base_elapsed = state.elapsed_seconds
-    started_mono = perf_counter()
 
-    def current_elapsed() -> float:
-        return round(base_elapsed + (perf_counter() - started_mono), 3)
-
-    # Initial queue for non-adaptive strategies or explicit initial_specs.
     is_adaptive = campaign.strategy in ("adaptive_deterministic", "model_assisted")
     raw_queue: list[tuple[ComposableScenarioSpec, str, str]] = (
         [
@@ -826,63 +1151,30 @@ def run_campaign(
     final_status: CampaignStatus = "completed"
     stop_reason: str | None = "completed_plan"
 
-    def _make_probe(base_run_id: str) -> Any:
-        def _probe(cand_spec: ComposableScenarioSpec) -> ProbeOutcome:
-            nonlocal total_tool_calls
-            if total_tool_calls >= campaign.budget.max_tool_calls:
-                return ProbeOutcome(
-                    verdict=Verdict.INCONCLUSIVE,
-                    delivered_faults=0,
-                    invariants_or_checks_violated=[],
-                    tool_calls=0,
-                )
-            try:
-                ev, _seq, viol, _evald, _rd = _execute_one_spec(
-                    cand_spec,
-                    campaign=campaign,
-                    bindings=bindings,
-                    bundle=bundle,
-                    evidence_path_hint=f"probe-{base_run_id}.json",
-                    cancel=cancel,
-                )
-                return ProbeOutcome(
-                    verdict=ev.verdict,
-                    delivered_faults=ev.delivered_faults,
-                    invariants_or_checks_violated=viol,
-                    tool_calls=ev.tool_calls,
-                )
-            except (McpSubprocessError, ScenarioValidationError, ValueError):
-                return ProbeOutcome(
-                    verdict=Verdict.INCONCLUSIVE,
-                    delivered_faults=0,
-                    invariants_or_checks_violated=[],
-                    tool_calls=0,
-                )
-
-        return _probe
-
     def _persist_checkpoint(
         status_now: CampaignStatus, reason_now: str | None = None
     ) -> CampaignState:
         nonlocal state
+        snap = ledger.snapshot()
         state = state.model_copy(
             update={
                 "status": status_now,
                 "updated_at_utc": _utc_now(),
                 "runs": runs,
+                "intents": intents,
                 "knowledge": knowledge,
-                "total_tool_calls": total_tool_calls,
-                "elapsed_seconds": current_elapsed(),
-                "model_calls_used": model_calls_used,
+                "total_tool_calls": snap.total_tool_calls,
+                "elapsed_seconds": snap.elapsed_seconds,
+                "model_calls_used": snap.model_calls_used,
                 "attributions": attributions,
                 "minimizations": minimizations,
+                "budget_accounting": snap,
                 "stop_reason": reason_now,
             }
         )
-        save_campaign_state(campaign_dir, state)
+        store.commit_checkpoint(state)
         return state
 
-    # Optional bounded parallel batch execution for non-adaptive world reference campaigns.
     use_parallel = (
         not is_adaptive
         and campaign.strategy != "trace_aware"
@@ -890,24 +1182,20 @@ def run_campaign(
         and campaign.target_kind == "world_reference"
         and bindings.pause_after_runs is None
     )
-
     if use_parallel and static_queue:
-        remaining_slots = max(0, campaign.budget.max_scenarios - len(runs))
         return _run_parallel_batch(
             state=state,
             campaign=campaign,
             bindings=bindings,
             bundle=bundle,
-            campaign_dir=campaign_dir,
-            runs_dir=runs_dir,
-            batch=static_queue[:remaining_slots],
+            store=store,
+            queue=static_queue,
             tracker=tracker,
             executed_keys=executed_keys,
-            started_mono=started_mono,
+            ledger=ledger,
             cancel=cancel,
         )
 
-    # Sequential checkpointed loop (adaptive, model-assisted, trace-aware, external, MCP).
     pause_after = bindings.pause_after_runs
     proposer = bindings.model_proposer
     while True:
@@ -919,21 +1207,14 @@ def run_campaign(
             final_status = "paused"
             stop_reason = "operator_paused"
             break
-        if len(runs) >= campaign.budget.max_scenarios:
-            final_status = "completed"
-            stop_reason = "max_scenarios_reached"
-            break
-        if total_tool_calls >= campaign.budget.max_tool_calls:
-            final_status = "budget_exhausted"
-            stop_reason = "max_tool_calls_reached"
-            break
-        if current_elapsed() >= campaign.budget.max_wall_seconds:
-            final_status = "budget_exhausted"
-            stop_reason = "max_wall_seconds_reached"
+        exhaust = ledger.exhaustion_reason("primary")
+        if exhaust is not None:
+            final_status = "completed" if exhaust == "max_scenarios_reached" else "budget_exhausted"
+            stop_reason = exhaust
             break
 
         step_index = len(runs) + 1
-        next_spec, decision, knowledge, model_calls_used = _select_step_scenario(
+        next_spec, decision, knowledge = _select_step_scenario(
             campaign=campaign,
             step_index=step_index,
             is_adaptive=is_adaptive,
@@ -944,7 +1225,7 @@ def run_campaign(
             plugin=plugin,
             manifest=manifest,
             proposer=proposer,
-            model_calls_used=model_calls_used,
+            ledger=ledger,
         )
         if next_spec is None or decision is None:
             final_status = "completed"
@@ -952,7 +1233,6 @@ def run_campaign(
             break
 
         run_id = f"run_{step_index:03d}_{next_spec.canonical_sha256()[:8]}"
-        # Gate: validate every scenario immediately before execution.
         val = validate_scenario_spec(
             next_spec,
             manifest=manifest,
@@ -971,6 +1251,7 @@ def run_campaign(
                 oracle_kind=campaign.verification_oracle,
                 scheduled_faults=len(next_spec.fault_schedule.entries),
                 delivered_faults=0,
+                delivered_fault_events=0,
                 scheduled_fault_rules=[e.rule_id for e in next_spec.fault_schedule.entries],
                 fault_combination=combination_label(next_spec),
                 tool_calls=0,
@@ -985,23 +1266,44 @@ def run_campaign(
             _persist_checkpoint("running")
             continue
 
-        # Record inflight marker BEFORE executing so crash recovery knows not to silently repeat.
-        _atomic_write_json(
-            inflight_path,
-            {"run_index": step_index, "run_id": run_id, "spec": next_spec.model_dump(mode="json")},
+        reservation, res_reason = ledger.reserve_execution(
+            "primary",
+            requested_tool_calls=next_spec.execution_boundaries.max_tool_calls,
+            requested_wall_seconds=next_spec.execution_boundaries.max_wall_seconds,
         )
-        ev_file = runs_dir / f"{run_id}.json"
+        if reservation is None:
+            final_status = (
+                "completed" if res_reason == "max_scenarios_reached" else "budget_exhausted"
+            )
+            stop_reason = res_reason or "budget_exhausted"
+            break
+
+        intent = ExecutionIntentRecord(
+            intent_id=f"int_{run_id}",
+            run_id=run_id,
+            kind="primary",
+            spec_id=next_spec.spec_id,
+            spec_sha256=next_spec.canonical_sha256(),
+            reserved_tool_calls=reservation.tool_call_allowance,
+            recorded_at_utc=_utc_now(),
+            status="pending",
+        )
+        intents.append(intent)
+        store.record_intent(intent=intent, run_index=step_index, spec=next_spec)
+
+        ev_file = store.runs_dir / f"{run_id}.json"
         try:
-            ev, tool_seq, violated, evaluated, replay_downgraded = _execute_one_spec(
+            obs = _execute_one_spec(
                 next_spec,
                 campaign=campaign,
                 bindings=bindings,
                 bundle=bundle,
                 evidence_path_hint=str(ev_file),
                 cancel=cancel,
+                reservation=reservation,
             )
         except McpSubprocessError as exc:
-            inflight_path.unlink(missing_ok=True)
+            ledger.settle(reservation, actual_tool_calls=0, executed=True)
             was_cancelled = cancel is not None and cancel.is_set()
             rec = CampaignRunRecord(
                 run_index=step_index,
@@ -1013,124 +1315,120 @@ def run_campaign(
                 oracle_kind=campaign.verification_oracle,
                 scheduled_faults=len(next_spec.fault_schedule.entries),
                 delivered_faults=0,
+                delivered_fault_events=0,
                 scheduled_fault_rules=[e.rule_id for e in next_spec.fault_schedule.entries],
                 fault_combination=combination_label(next_spec),
                 tool_calls=0,
                 duration_ms=0.0,
                 failure_classification="infrastructure_failure",
+                incomplete_observations=[str(exc)],
                 selection=decision,
                 error_message=str(exc),
                 spec=next_spec,
             )
             runs.append(rec)
+            intents[-1] = intent.model_copy(
+                update={"status": "interrupted" if was_cancelled else "failed"}
+            )
             runs_this_invocation += 1
             _persist_checkpoint("cancelled" if was_cancelled else "running")
+            store.clear_inflight(run_id)
             if was_cancelled:
                 final_status = "cancelled"
                 stop_reason = "operator_cancelled_during_run"
                 break
             continue
 
-        inflight_path.unlink(missing_ok=True)
-        _atomic_write_json(ev_file, ev.model_dump(mode="json"))
+        ledger.settle(reservation, actual_tool_calls=obs.evidence.tool_calls, executed=True)
+        ev_file = store.commit_evidence(run_id, obs.evidence.model_dump(mode="json"))
 
-        total_tool_calls += ev.tool_calls
         tracker.record_spec(next_spec)
-        deliv_kinds = (
-            sorted({e.fault_kind for e in next_spec.fault_schedule.entries})
-            if ev.delivered_faults > 0
-            else []
-        )
         tracker.record_execution(
-            scheduled_faults=ev.scheduled_faults,
-            delivered_faults=ev.delivered_faults,
-            executed_operations=tool_seq,
-            delivered_fault_kinds=deliv_kinds,
-            verified_rules=evaluated,
+            scheduled_faults=obs.evidence.scheduled_faults,
+            delivered_faults=len(obs.delivered_fault_rules)
+            if obs.delivered_fault_rules
+            else min(obs.delivered_fault_events, obs.evidence.scheduled_faults),
+            executed_operations=obs.executed_operations,
+            delivered_fault_kinds=obs.delivered_fault_kinds,
+            verified_rules=obs.evaluated_rules,
         )
 
         combo = combination_label(next_spec)
         fclass = (
             classify_failure(
-                verdict=ev.verdict,
+                verdict=obs.evidence.verdict,
                 status="completed",
-                scheduled_faults=ev.scheduled_faults,
-                delivered_faults=ev.delivered_faults,
-                replay_downgraded=replay_downgraded,
+                scheduled_faults=obs.evidence.scheduled_faults,
+                delivered_faults=obs.delivered_fault_events,
+                replay_downgraded=obs.replay_downgraded,
             )
-            if ev.verdict is not Verdict.PASS
+            if obs.evidence.verdict is not Verdict.PASS
             else None
         )
         sig: FailureSignature | None = None
         is_new_sig = False
-        if ev.verdict is Verdict.VIOLATION and fclass is not None:
+        if obs.evidence.verdict is Verdict.VIOLATION and fclass is not None:
             sig = build_failure_signature(
                 target_id=campaign.target_id,
                 environment_id=campaign.descriptor.environment_id,
                 oracle_kind=campaign.verification_oracle,
-                invariants_or_checks=violated,
+                invariants_or_checks=obs.violated_rules,
                 fault_combination=combo,
                 classification=fclass,
                 run_id=run_id,
             )
             is_new_sig = sig.signature_id not in knowledge.verified_failure_signatures
 
-        # Bounded causal attribution & optional minimization for newly seen failures.
+        # Commit primary checkpoint BEFORE running follow-ups so primary work can never be lost.
+        intents[-1] = intent.model_copy(update={"status": "committed"})
+        rec = _build_run_record(
+            run_index=step_index,
+            run_id=run_id,
+            spec=next_spec,
+            campaign=campaign,
+            obs=obs,
+            ev_file=ev_file,
+            campaign_dir=campaign_dir,
+            decision=decision,
+            sig=sig,
+            fclass=fclass,
+        )
+        runs.append(rec)
+        runs_this_invocation += 1
+        knowledge = update_knowledge(knowledge, rec, tool_sequence=obs.tool_sequence, signature=sig)
+        _persist_checkpoint("running")
+        store.clear_inflight(run_id)
+
+        # Bounded follow-up attribution & minimization strictly within remaining campaign budgets.
         if (
             sig is not None
             and is_new_sig
             and campaign.target_kind != "mcp_live_authorized"
-            and total_tool_calls < campaign.budget.max_tool_calls
+            and ledger.remaining_tool_calls() > 0
         ):
-            sig, knowledge, new_attrs, new_mins, total_tool_calls = _run_failure_followups(
+            sig, knowledge, new_attrs, new_mins = _run_failure_followups(
                 campaign=campaign,
                 sig=sig,
                 next_spec=next_spec,
                 run_id=run_id,
-                probe=_make_probe(run_id),
+                bindings=bindings,
+                bundle=bundle,
                 plugin=plugin,
                 manifest=manifest,
                 knowledge=knowledge,
-                total_tool_calls=total_tool_calls,
+                ledger=ledger,
+                store=store,
+                intents=intents,
+                cancel=cancel,
             )
             attributions.extend(new_attrs)
             minimizations.extend(new_mins)
-            fclass = sig.classification
+            sigs_updated = dict(knowledge.verified_failure_signatures)
+            sigs_updated[sig.signature_id] = sig
+            knowledge = knowledge.model_copy(update={"verified_failure_signatures": sigs_updated})
+            runs[-1] = runs[-1].model_copy(update={"failure_classification": sig.classification})
+            _persist_checkpoint("running")
 
-        rec = CampaignRunRecord(
-            run_index=step_index,
-            run_id=run_id,
-            spec_id=next_spec.spec_id,
-            spec_sha256=next_spec.canonical_sha256(),
-            status="completed",
-            verdict=ev.verdict,
-            oracle_kind=campaign.verification_oracle,
-            scheduled_faults=ev.scheduled_faults,
-            delivered_faults=ev.delivered_faults,
-            scheduled_fault_rules=[e.rule_id for e in next_spec.fault_schedule.entries],
-            delivered_fault_kinds=(
-                sorted({e.fault_kind for e in next_spec.fault_schedule.entries})
-                if ev.delivered_faults > 0
-                else []
-            ),
-            executed_operations=sorted(set(tool_seq)),
-            invariants_or_checks_violated=violated,
-            invariants_or_checks_evaluated=evaluated,
-            fault_combination=combo,
-            tool_calls=ev.tool_calls,
-            duration_ms=ev.duration_ms,
-            failure_signature_id=sig.signature_id if sig is not None else None,
-            failure_classification=fclass,
-            evidence_file=str(ev_file.relative_to(campaign_dir)),
-            selection=decision,
-            spec=next_spec,
-        )
-        runs.append(rec)
-        runs_this_invocation += 1
-        knowledge = update_knowledge(knowledge, rec, tool_sequence=tool_seq, signature=sig)
-        _persist_checkpoint("running")
-
-        # Evaluate early stopping conditions after persisting evidence.
         if (
             campaign.stopping.stop_on_first_critical
             and sig is not None
@@ -1169,13 +1467,15 @@ def resume_campaign(
     *,
     cancel: threading.Event | None = None,
 ) -> CampaignState:
-    """Resume a paused or interrupted campaign from its last persisted checkpoint."""
-    state = load_campaign_state(campaign_dir)
-    if state.status == "running" or (campaign_dir / "inflight.json").is_file():
-        state = recover_campaign(campaign_dir)
-    if state.status not in ("paused", "interrupted", "validated", "created"):
-        return state
-    return run_campaign(state, bindings, campaign_dir=campaign_dir, cancel=cancel)
+    """Safely resume a paused or interrupted campaign under an exclusive process lock."""
+    with acquire_campaign_lock(campaign_dir):
+        store = TransactionalCampaignStore(campaign_dir, crash_hook=bindings.crash_hook)
+        state = store.load_state()
+        if state.status == "running" or store.has_pending_inflight():
+            state = store.recover()
+        if state.status not in ("paused", "interrupted", "validated", "created"):
+            return state
+        return _run_campaign_locked(state, bindings, campaign_dir=campaign_dir, cancel=cancel)
 
 
 def minimize_campaign_failure(
@@ -1184,64 +1484,88 @@ def minimize_campaign_failure(
     signature_id: str,
     bindings: OperatorExecutionBindings,
     max_attempts: int = 12,
+    ignore_campaign_budget: bool = False,
 ) -> MinimizationReport:
-    """Minimize one verified failure signature from a completed or paused campaign."""
-    state = load_campaign_state(campaign_dir)
-    plugin, manifest, bundle = _resolve_world_and_manifest(state.spec, bindings)
-    sig = state.knowledge.verified_failure_signatures.get(signature_id)
-    if sig is None:
-        raise KeyError(
-            f"failure signature {signature_id!r} not found in campaign {state.campaign_id}"
-        )
-    matching_runs = [r for r in state.runs if r.run_id == sig.first_seen_run_id]
-    if not matching_runs:
-        raise KeyError(f"original run {sig.first_seen_run_id!r} not found in campaign state")
-    orig_run = matching_runs[0]
+    """Minimize one verified failure signature while accounting for campaign budgets & locks."""
+    with acquire_campaign_lock(campaign_dir):
+        store = TransactionalCampaignStore(campaign_dir, crash_hook=bindings.crash_hook)
+        state = store.load_state()
+        plugin, manifest, bundle = _resolve_world_and_manifest(state.spec, bindings)
+        sig = state.knowledge.verified_failure_signatures.get(signature_id)
+        if sig is None:
+            raise KeyError(
+                f"failure signature {signature_id!r} not found in campaign {state.campaign_id}"
+            )
+        matching_runs = [r for r in state.runs if r.run_id == sig.first_seen_run_id]
+        if not matching_runs:
+            raise KeyError(f"original run {sig.first_seen_run_id!r} not found in campaign state")
+        orig_run = matching_runs[0]
 
-    def _probe(cand_spec: ComposableScenarioSpec) -> ProbeOutcome:
-        ev, _seq, viol, _evald, _rd = _execute_one_spec(
-            cand_spec,
+        intents = list(state.intents)
+        if ignore_campaign_budget:
+            budget_override = state.spec.budget.model_copy(
+                update={
+                    "max_tool_calls": min(5_000, state.total_tool_calls + max_attempts * 40),
+                    "max_executions": None,
+                    "max_minimization_attempts": max(
+                        max_attempts, state.spec.budget.max_minimization_attempts
+                    ),
+                }
+            )
+            ledger = _ledger_from_state(
+                state.model_copy(
+                    update={"spec": state.spec.model_copy(update={"budget": budget_override})}
+                )
+            )
+        else:
+            ledger = _ledger_from_state(state)
+
+        probe = _make_budgeted_probe(
+            kind="minimization",
+            base_run_id=orig_run.run_id,
             campaign=state.spec,
             bindings=bindings,
             bundle=bundle,
-            evidence_path_hint="minimize-probe.json",
+            ledger=ledger,
+            store=store,
+            intents=intents,
             cancel=None,
         )
-        return ProbeOutcome(
-            verdict=ev.verdict,
-            delivered_faults=ev.delivered_faults,
-            invariants_or_checks_violated=viol,
-            tool_calls=ev.tool_calls,
+        effective_attempts = min(max_attempts, state.spec.budget.max_minimization_attempts)
+        report, _extra_calls = minimize_failure(
+            signature=sig,
+            original_spec=orig_run.spec,
+            original_run_id=orig_run.run_id,
+            probe=probe,
+            max_attempts=effective_attempts,
+            world_plugin=plugin,
+            manifest=manifest,
         )
-
-    report, extra_calls = minimize_failure(
-        signature=sig,
-        original_spec=orig_run.spec,
-        original_run_id=orig_run.run_id,
-        probe=_probe,
-        max_attempts=max_attempts,
-        world_plugin=plugin,
-        manifest=manifest,
-    )
-    sigs = dict(state.knowledge.verified_failure_signatures)
-    if report.reduction_achieved:
-        sigs[signature_id] = sig.model_copy(
-            update={"minimized_spec_sha256": report.minimized_spec_sha256}
+        sigs = dict(state.knowledge.verified_failure_signatures)
+        if report.reduction_achieved:
+            sigs[signature_id] = sig.model_copy(
+                update={"minimized_spec_sha256": report.minimized_spec_sha256}
+            )
+        snap = ledger.snapshot()
+        updated = state.model_copy(
+            update={
+                "updated_at_utc": _utc_now(),
+                "intents": intents,
+                "total_tool_calls": snap.total_tool_calls,
+                "elapsed_seconds": snap.elapsed_seconds,
+                "budget_accounting": snap,
+                "knowledge": state.knowledge.model_copy(
+                    update={"verified_failure_signatures": sigs}
+                ),
+                "minimizations": [*state.minimizations, report],
+            }
         )
-    updated = state.model_copy(
-        update={
-            "updated_at_utc": _utc_now(),
-            "total_tool_calls": state.total_tool_calls + extra_calls,
-            "knowledge": state.knowledge.model_copy(update={"verified_failure_signatures": sigs}),
-            "minimizations": [*state.minimizations, report],
-        }
-    )
-    save_campaign_state(campaign_dir, updated)
-    return report
+        store.commit_checkpoint(updated)
+        return report
 
 
 def build_campaign_report(state: CampaignState) -> CampaignReport:
-    """Assemble a transparent campaign report without hiding missing evidence or untested gaps."""
+    """Assemble a transparent campaign report strictly from observed execution evidence."""
     spec = state.spec
     desc = spec.descriptor
 
@@ -1249,20 +1573,28 @@ def build_campaign_report(state: CampaignState) -> CampaignReport:
     invalid = [r for r in state.runs if r.status == "invalid"]
     interrupted = [r for r in state.runs if r.status in ("interrupted", "failed")]
 
-    scheduled_total = sum(r.scheduled_faults for r in executed)
-    delivered_events_total = sum(r.delivered_faults for r in executed)
-    delivered_rules_total = sum(min(r.delivered_faults, r.scheduled_faults) for r in executed)
+    scheduled_rules_total = sum(r.scheduled_faults for r in executed)
+    delivered_rules_total = sum(
+        min(len(r.delivered_fault_rules), r.scheduled_faults)
+        if r.delivered_fault_rules
+        else min(r.delivered_faults, r.scheduled_faults)
+        for r in executed
+    )
+    delivered_events_total = sum(
+        r.delivered_fault_events if r.delivered_fault_events else r.delivered_faults
+        for r in executed
+    )
     delivered_rate = (
-        round(delivered_rules_total / scheduled_total, 4) if scheduled_total > 0 else 1.0
+        round(delivered_rules_total / scheduled_rules_total, 4)
+        if scheduled_rules_total > 0
+        else 1.0
     )
 
     declared_ops = {op.name for op in desc.operations}
+    # Strictly observed executed operations (NEVER inferred from planned fault_schedule!).
     exercised_ops: set[str] = set()
     for r in executed:
         exercised_ops.update(r.executed_operations)
-        for entry in r.spec.fault_schedule.entries:
-            if entry.target_tool in declared_ops:
-                exercised_ops.add(entry.target_tool)
     op_cov = round(len(exercised_ops & declared_ops) / max(1, len(declared_ops)), 4)
 
     allowed_faults = set(spec.allowed_faults)
@@ -1309,16 +1641,21 @@ def build_campaign_report(state: CampaignState) -> CampaignReport:
     for trig in state.knowledge.undelivered_fault_triggers:
         unexplored.append(f"undelivered_trigger:{trig}")
 
+    incomplete_obs: list[str] = []
+    for r in state.runs:
+        for item in r.incomplete_observations:
+            incomplete_obs.append(f"{r.run_id}:{item}")
+
     notes: list[str] = []
     if spec.verification_oracle == "protocol_oracle":
         notes.append(
             "ProtocolOracle evaluates observed MCP protocol interactions only, never authoritative "
             "external business state."
         )
-    if scheduled_total > delivered_rules_total:
+    if scheduled_rules_total > delivered_rules_total:
         notes.append(
-            f"{scheduled_total - delivered_rules_total} of {scheduled_total} scheduled faults were "
-            "never delivered and do not count as verified resilience against those failures."
+            f"{scheduled_rules_total - delivered_rules_total} of {scheduled_rules_total} "
+            "scheduled fault rules were never delivered and do not count as verified resilience."
         )
     if interrupted:
         notes.append(
@@ -1343,8 +1680,11 @@ def build_campaign_report(state: CampaignState) -> CampaignReport:
         valid_scenarios=len(executed),
         invalid_scenarios=len(invalid),
         interrupted_scenarios=len(interrupted),
-        scheduled_faults=scheduled_total,
+        scheduled_faults=scheduled_rules_total,
         delivered_faults=delivered_events_total,
+        scheduled_fault_rules=scheduled_rules_total,
+        delivered_fault_rules=delivered_rules_total,
+        delivered_fault_events=delivered_events_total,
         delivered_fault_rate=delivered_rate,
         operation_coverage=op_cov,
         fault_mechanism_coverage=fault_cov,
@@ -1365,8 +1705,11 @@ def build_campaign_report(state: CampaignState) -> CampaignReport:
         model_calls_used=state.model_calls_used,
         elapsed_seconds=state.elapsed_seconds,
         remaining_unexplored_conditions=unexplored,
+        incomplete_observations=incomplete_obs[:64],
         failure_signatures=sigs,
         uncertainty_notes=notes,
+        budget_accounting=state.budget_accounting,
+        recovery_events_count=len(state.recovery_history),
         stop_reason=state.stop_reason,
     )
 
@@ -1376,22 +1719,84 @@ def export_campaign_evidence(
     *,
     out_path: Path | None = None,
 ) -> CampaignEvidenceExport:
-    """Export a portable, redacted campaign evidence bundle (contains zero raw cassettes)."""
+    """Export a portable, complete, redacted campaign evidence bundle (zero raw cassettes)."""
     report = build_campaign_report(state)
     decisions = [r.selection for r in state.runs if r.selection is not None]
+    env_fp = hashlib.sha256(
+        json.dumps(
+            state.spec.descriptor.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
+    ).hexdigest()
+    default_trust: TrustModel = (
+        "trusted_operator_host"
+        if state.spec.target_kind in ("mcp_replay", "mcp_live_authorized")
+        else (
+            state.runs[0].trust_model
+            if state.runs
+            else (
+                "isolated_sandbox"
+                if state.spec.target_kind == "world_external_agent"
+                else "trusted_world_engine"
+            )
+        )
+    )
+    verif_auth = (
+        "authoritative_committed_state"
+        if state.spec.verification_oracle == "truth_oracle"
+        else (
+            "simulated_replay_outcome"
+            if state.spec.target_kind == "mcp_replay"
+            else "observed_protocol_behavior"
+        )
+    )
+    run_outcomes: list[dict[str, object]] = [
+        {
+            "run_id": r.run_id,
+            "run_index": r.run_index,
+            "spec_id": r.spec_id,
+            "spec_sha256": r.spec_sha256,
+            "status": r.status,
+            "verdict": r.verdict.value if r.verdict is not None else None,
+            "scheduled_fault_rules": list(r.scheduled_fault_rules),
+            "delivered_fault_rules": list(r.delivered_fault_rules),
+            "delivered_fault_kinds": list(r.delivered_fault_kinds),
+            "delivered_fault_events": r.delivered_fault_events,
+            "executed_operations": list(r.executed_operations),
+            "tool_calls": r.tool_calls,
+            "failure_signature_id": r.failure_signature_id,
+            "trust_model": r.trust_model,
+        }
+        for r in state.runs
+    ]
     bundle = CampaignEvidenceExport(
         exported_at_utc=_utc_now(),
         campaign_id=state.campaign_id,
         campaign_spec_sha256=state.spec.canonical_sha256(),
+        target_id=state.spec.target_id,
+        target_version=state.spec.target_version,
+        environment_fingerprint=env_fp,
+        execution_config_fingerprints=dict(state.execution_config_fingerprints),
+        strategy=state.spec.strategy,
+        seed=state.spec.seed,
+        verification_authority=verif_auth,
+        trust_model=default_trust,
+        scenario_fingerprints={r.spec_id: r.spec_sha256 for r in state.runs},
         report=report,
         selection_audit=decisions,
+        intents=list(state.intents),
+        run_outcomes=run_outcomes,
         attributions=list(state.attributions),
         minimizations=list(state.minimizations),
+        recovery_history=list(state.recovery_history),
+        budget_accounting=state.budget_accounting,
     )
     redacted_dict = redact_object(bundle.model_dump(mode="json"))
     sanitized = CampaignEvidenceExport.model_validate(redacted_dict)
     if out_path is not None:
-        _atomic_write_json(out_path, sanitized.model_dump(mode="json"))
+        durable_write_json(out_path, sanitized.model_dump(mode="json"))
     return sanitized
 
 
@@ -1409,3 +1814,22 @@ def campaign_export_sha256(bundle: CampaignEvidenceExport) -> str:
         bundle.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=True
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+__all__ = [
+    "CampaignConfigurationError",
+    "CampaignLockError",
+    "OperatorExecutionBindings",
+    "build_campaign_report",
+    "campaign_export_sha256",
+    "create_campaign",
+    "export_campaign_evidence",
+    "load_campaign_state",
+    "minimize_campaign_failure",
+    "recover_campaign",
+    "resume_campaign",
+    "run_campaign",
+    "save_campaign_state",
+    "validate_campaign",
+    "verify_campaign_export_integrity",
+]

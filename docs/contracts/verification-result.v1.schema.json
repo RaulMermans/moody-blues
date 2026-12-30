@@ -1,0 +1,153 @@
+{
+  "$defs": {
+    "VerificationIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "VerificationIssue",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/verification-result.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Machine-readable result of read-only offline campaign evidence verification.",
+  "properties": {
+    "attribution_note": {
+      "default": "Offline verification confirms artifact integrity, accounting consistency, and (when signed) cryptographic producer attribution only; it never executes embedded commands and a valid signature does not establish that producer claims are independently true.",
+      "title": "Attribution Note",
+      "type": "string"
+    },
+    "campaign_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Campaign Id"
+    },
+    "checks_passed": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Checks Passed",
+      "type": "array"
+    },
+    "exit_code": {
+      "maximum": 20,
+      "minimum": 0,
+      "title": "Exit Code",
+      "type": "integer"
+    },
+    "export_schema_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Export Schema Version"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/$defs/VerificationIssue"
+      },
+      "title": "Issues",
+      "type": "array"
+    },
+    "manifest_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Manifest Id"
+    },
+    "producer_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Producer Id"
+    },
+    "schema_version": {
+      "const": "moody_blues.verification_result.v1",
+      "default": "moody_blues.verification_result.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "signer_key_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Signer Key Id"
+    },
+    "status": {
+      "enum": [
+        "valid_and_signed",
+        "valid_unsigned",
+        "unknown_signer",
+        "revoked_signer",
+        "invalid_signature",
+        "missing_artifact",
+        "damaged_evidence",
+        "unsupported_version",
+        "inconsistent_accounting"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "verification_authority": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Verification Authority"
+    }
+  },
+  "required": [
+    "status",
+    "exit_code"
+  ],
+  "title": "CampaignVerificationResult",
+  "type": "object"
+}

@@ -1,0 +1,91 @@
+{
+  "$id": "https://moody-blues.dev/schemas/receiver-capabilities.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Advertised ingestion capabilities of an external evidence receiver.",
+  "properties": {
+    "auth_scheme": {
+      "default": "bearer",
+      "enum": [
+        "none",
+        "bearer",
+        "header_token"
+      ],
+      "title": "Auth Scheme",
+      "type": "string"
+    },
+    "duplicate_status_code": {
+      "default": 409,
+      "maximum": 599,
+      "minimum": 200,
+      "title": "Duplicate Status Code",
+      "type": "integer"
+    },
+    "ingest_path": {
+      "default": "/ingest",
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Ingest Path",
+      "type": "string"
+    },
+    "max_payload_bytes": {
+      "default": 5242880,
+      "maximum": 104857600,
+      "minimum": 1024,
+      "title": "Max Payload Bytes",
+      "type": "integer"
+    },
+    "receiver_name": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Receiver Name",
+      "type": "string"
+    },
+    "receiver_version": {
+      "default": "1.0.0",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Receiver Version",
+      "type": "string"
+    },
+    "require_signed_manifest": {
+      "default": false,
+      "title": "Require Signed Manifest",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": "moody_blues.receiver_capabilities.v1",
+      "default": "moody_blues.receiver_capabilities.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "supported_schemas": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "title": "Supported Schemas",
+      "type": "array"
+    },
+    "supported_signing_algorithms": {
+      "items": {
+        "const": "Ed25519",
+        "type": "string"
+      },
+      "title": "Supported Signing Algorithms",
+      "type": "array"
+    },
+    "supports_idempotency_key": {
+      "default": true,
+      "title": "Supports Idempotency Key",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "receiver_name",
+    "supported_schemas"
+  ],
+  "title": "ReceiverCapabilities",
+  "type": "object"
+}

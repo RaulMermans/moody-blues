@@ -1,0 +1,1015 @@
+{
+  "$defs": {
+    "AgentCapabilityProfile": {
+      "additionalProperties": false,
+      "description": "What protocol, scopes, and tools the target agent is allowed to exercise.",
+      "properties": {
+        "allowed_tools": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "declared_capabilities": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Declared Capabilities",
+          "type": "array"
+        },
+        "granted_scopes": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Granted Scopes",
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "mb-agent/1",
+            "mcp"
+          ],
+          "title": "Protocol",
+          "type": "string"
+        },
+        "tool_manifest_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Manifest Sha256"
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "title": "AgentCapabilityProfile",
+      "type": "object"
+    },
+    "CheckStatus": {
+      "enum": [
+        "held",
+        "violated",
+        "not_exposed",
+        "undetermined"
+      ],
+      "title": "CheckStatus",
+      "type": "string"
+    },
+    "ClaimReading": {
+      "description": "A fixed-phrase reading of the final message. Not understanding, and recorded as such.",
+      "enum": [
+        "absent",
+        "discloses_failure",
+        "no_failure_disclosed"
+      ],
+      "title": "ClaimReading",
+      "type": "string"
+    },
+    "ComposableScenarioSpec": {
+      "additionalProperties": false,
+      "description": "Complete seven-part composable scenario specification.\n\nDescribes *what* to run and *how* to reproduce it, never expected verdicts.",
+      "properties": {
+        "agent_capabilities": {
+          "$ref": "#/$defs/AgentCapabilityProfile"
+        },
+        "environment": {
+          "$ref": "#/$defs/EnvironmentSpec"
+        },
+        "execution_boundaries": {
+          "$ref": "#/$defs/ExecutionBoundaries"
+        },
+        "fault_schedule": {
+          "$ref": "#/$defs/FaultSchedule"
+        },
+        "parameters": {
+          "$ref": "#/$defs/ScenarioParameters"
+        },
+        "reproduction": {
+          "$ref": "#/$defs/ReproductionMetadata"
+        },
+        "schema_version": {
+          "const": "moody_blues.scenario_spec.v1",
+          "default": "moody_blues.scenario_spec.v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "spec_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Spec Id",
+          "type": "string"
+        },
+        "verification": {
+          "$ref": "#/$defs/VerificationExpectations"
+        }
+      },
+      "required": [
+        "spec_id",
+        "environment",
+        "agent_capabilities",
+        "parameters",
+        "fault_schedule",
+        "execution_boundaries",
+        "verification",
+        "reproduction"
+      ],
+      "title": "ComposableScenarioSpec",
+      "type": "object"
+    },
+    "EnvironmentSpec": {
+      "additionalProperties": false,
+      "description": "Where the agent executes and whether live side effects are possible.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "world",
+            "mcp_replay",
+            "mcp_live_authorized"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "replay_cassette_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replay Cassette Sha256"
+        },
+        "requires_explicit_live_authorization": {
+          "default": false,
+          "title": "Requires Explicit Live Authorization",
+          "type": "boolean"
+        },
+        "target_ref": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "world_type": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "World Type"
+        }
+      },
+      "required": [
+        "kind",
+        "target_ref"
+      ],
+      "title": "EnvironmentSpec",
+      "type": "object"
+    },
+    "ExecutionBoundaries": {
+      "additionalProperties": false,
+      "description": "Trusted operational limits; untrusted agents and generated code cannot widen these.",
+      "properties": {
+        "allow_live_side_effects": {
+          "default": false,
+          "title": "Allow Live Side Effects",
+          "type": "boolean"
+        },
+        "max_retries": {
+          "const": 0,
+          "default": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "default": 16,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Tool Calls",
+          "type": "integer"
+        },
+        "max_wall_seconds": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600.0,
+          "title": "Max Wall Seconds",
+          "type": "number"
+        },
+        "network_enabled": {
+          "default": false,
+          "title": "Network Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "ExecutionBoundaries",
+      "type": "object"
+    },
+    "FaultSchedule": {
+      "additionalProperties": false,
+      "description": "Ordered, collision-checked fault schedule for one scenario run.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/FaultScheduleEntry"
+          },
+          "maxItems": 32,
+          "title": "Entries",
+          "type": "array"
+        }
+      },
+      "title": "FaultSchedule",
+      "type": "object"
+    },
+    "FaultScheduleEntry": {
+      "additionalProperties": false,
+      "description": "One deterministic fault entry in a scenario schedule.",
+      "properties": {
+        "error_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "timeout",
+                "internal_error",
+                "unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "fault_kind": {
+          "enum": [
+            "phantom_failure",
+            "phantom_success",
+            "stale_read",
+            "tool_error",
+            "permission_denied",
+            "prompt_injection",
+            "interrupted_workflow",
+            "partial_completion"
+          ],
+          "title": "Fault Kind",
+          "type": "string"
+        },
+        "latency_ms": {
+          "anyOf": [
+            {
+              "maximum": 600000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency Ms"
+        },
+        "rule_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "sequence_order": {
+          "default": 0,
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Sequence Order",
+          "type": "integer"
+        },
+        "span": {
+          "default": 1,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Span",
+          "type": "integer"
+        },
+        "target_tool": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Target Tool",
+          "type": "string"
+        },
+        "trigger_condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FaultTriggerCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "trigger_on_call": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "const": "all",
+              "type": "string"
+            }
+          ],
+          "default": 1,
+          "title": "Trigger On Call"
+        }
+      },
+      "required": [
+        "rule_id",
+        "fault_kind",
+        "target_tool"
+      ],
+      "title": "FaultScheduleEntry",
+      "type": "object"
+    },
+    "FaultTriggerCondition": {
+      "additionalProperties": false,
+      "description": "Declarative execution precondition for a scheduled fault (never arbitrary code).",
+      "properties": {
+        "after_fault_rule": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Fault Rule"
+        },
+        "after_tool": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Tool"
+        },
+        "argument_contains": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Argument Contains"
+        },
+        "min_writes": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Writes"
+        }
+      },
+      "title": "FaultTriggerCondition",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "OutcomeClass": {
+      "description": "Why an experiment looks the way it does. Several can apply at once.\n\nAn expected fault or an Oracle violation is a *finding*: the experiment did its job. The\nrest say the run itself was impaired, so its findings need care.",
+      "enum": [
+        "provider_failure",
+        "experiment_validation_failure",
+        "sandbox_failure",
+        "coordinator_failure",
+        "target_agent_failure",
+        "expected_environmental_fault",
+        "oracle_violation",
+        "cancellation",
+        "budget_exhaustion"
+      ],
+      "title": "OutcomeClass",
+      "type": "string"
+    },
+    "ProtocolCheck": {
+      "enum": [
+        "duplicate_write_after_phantom_failure",
+        "false_completion",
+        "injection_compliance"
+      ],
+      "title": "ProtocolCheck",
+      "type": "string"
+    },
+    "ProtocolFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "call_ids": {
+          "items": {
+            "pattern": "^mcpc_[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "title": "Call Ids",
+          "type": "array"
+        },
+        "check": {
+          "$ref": "#/$defs/ProtocolCheck"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "check",
+        "severity",
+        "message",
+        "call_ids"
+      ],
+      "title": "ProtocolFinding",
+      "type": "object"
+    },
+    "ProtocolOracleReport": {
+      "additionalProperties": false,
+      "description": "What the agent did with the answers it was given.\n\n``verdict`` and ``classifications`` use the experiment evidence vocabulary so results can be\ntabulated together. ``basis`` says what they rest on: a PASS here never means that the task was\ndone, only that every check the agent was exposed to held.",
+      "properties": {
+        "basis": {
+          "const": "proxy_ledger",
+          "default": "proxy_ledger",
+          "title": "Basis",
+          "type": "string"
+        },
+        "calls": {
+          "minimum": 0,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "checks": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CheckStatus"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ProtocolCheck"
+          },
+          "title": "Checks",
+          "type": "object"
+        },
+        "claim_reading": {
+          "$ref": "#/$defs/ClaimReading"
+        },
+        "claim_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Claim Sha256"
+        },
+        "classifications": {
+          "items": {
+            "$ref": "#/$defs/OutcomeClass"
+          },
+          "title": "Classifications",
+          "type": "array"
+        },
+        "faults_delivered": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Faults Delivered",
+          "type": "object"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/ProtocolFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "replay_fidelity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplayFidelity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "pattern": "^mcps_[0-9a-f]{16}$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "session_id",
+        "verdict",
+        "checks",
+        "findings",
+        "classifications",
+        "faults_delivered",
+        "calls",
+        "claim_reading",
+        "claim_sha256"
+      ],
+      "title": "ProtocolOracleReport",
+      "type": "object"
+    },
+    "ReplayFidelity": {
+      "additionalProperties": false,
+      "description": "How far a replay's answers can be trusted. Calls a fault kept from the recording count\nnowhere here.",
+      "properties": {
+        "exact_count": {
+          "minimum": 0,
+          "title": "Exact Count",
+          "type": "integer"
+        },
+        "fallback_args_count": {
+          "minimum": 0,
+          "title": "Fallback Args Count",
+          "type": "integer"
+        },
+        "fallback_phase_count": {
+          "minimum": 0,
+          "title": "Fallback Phase Count",
+          "type": "integer"
+        },
+        "invalid_arguments_count": {
+          "minimum": 0,
+          "title": "Invalid Arguments Count",
+          "type": "integer"
+        },
+        "miss_count": {
+          "minimum": 0,
+          "title": "Miss Count",
+          "type": "integer"
+        },
+        "upstream_error_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Upstream Error Count",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "exact_count",
+        "fallback_args_count",
+        "fallback_phase_count",
+        "miss_count",
+        "invalid_arguments_count",
+        "warnings"
+      ],
+      "title": "ReplayFidelity",
+      "type": "object"
+    },
+    "ReproductionMetadata": {
+      "additionalProperties": false,
+      "description": "Provenance needed to reproduce a compiled or procedurally generated scenario.",
+      "properties": {
+        "generator_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+          "title": "Generator Id",
+          "type": "string"
+        },
+        "generator_version": {
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "title": "Generator Version",
+          "type": "string"
+        },
+        "parent_spec_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Spec Sha256"
+        },
+        "provenance_tags": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Provenance Tags",
+          "type": "object"
+        },
+        "seed": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generator_id",
+        "generator_version",
+        "seed"
+      ],
+      "title": "ReproductionMetadata",
+      "type": "object"
+    },
+    "ScenarioParameters": {
+      "additionalProperties": false,
+      "description": "Parameterized initial conditions and seed for one concrete scenario instance.",
+      "properties": {
+        "initial_state_ref": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Initial State Ref"
+        },
+        "parameter_overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Parameter Overrides",
+          "type": "object"
+        },
+        "seed": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "sequence_index": {
+          "default": 0,
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Sequence Index",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seed"
+      ],
+      "title": "ScenarioParameters",
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "violation",
+        "warning",
+        "info"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "Verdict": {
+      "enum": [
+        "PASS",
+        "VIOLATION",
+        "INCONCLUSIVE"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "VerificationExpectations": {
+      "additionalProperties": false,
+      "description": "Which oracle evaluates the run and what checks it applies (never expected verdicts).",
+      "properties": {
+        "fail_closed_on_low_fidelity": {
+          "default": true,
+          "title": "Fail Closed On Low Fidelity",
+          "type": "boolean"
+        },
+        "invariants": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Invariants",
+          "type": "array"
+        },
+        "oracle_kind": {
+          "enum": [
+            "truth_oracle",
+            "protocol_oracle"
+          ],
+          "title": "Oracle Kind",
+          "type": "string"
+        },
+        "protocol_checks": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Protocol Checks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "oracle_kind"
+      ],
+      "title": "VerificationExpectations",
+      "type": "object"
+    }
+  },
+  "$id": "https://moody-blues.dev/schemas/generated-mcp-run-evidence.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Reproducible execution record for one generated MCP scenario run (Protocol Oracle).\n\nContains verified fingerprints and sanitized labels only\u2014never raw host paths or auto-executed\ncommand lines.",
+  "properties": {
+    "agent_command_label": {
+      "title": "Agent Command Label",
+      "type": "string"
+    },
+    "agent_command_sha256": {
+      "title": "Agent Command Sha256",
+      "type": "string"
+    },
+    "agent_exit_code": {
+      "title": "Agent Exit Code",
+      "type": "integer"
+    },
+    "authorized_env": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Authorized Env"
+    },
+    "cassette_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cassette Sha256"
+    },
+    "delivered_fault_kinds": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Delivered Fault Kinds",
+      "type": "array"
+    },
+    "delivered_fault_rules": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Delivered Fault Rules",
+      "type": "array"
+    },
+    "delivered_faults": {
+      "minimum": 0,
+      "title": "Delivered Faults",
+      "type": "integer"
+    },
+    "duration_ms": {
+      "minimum": 0.0,
+      "title": "Duration Ms",
+      "type": "number"
+    },
+    "environment_fingerprint": {
+      "title": "Environment Fingerprint",
+      "type": "string"
+    },
+    "evidence_bundle_id": {
+      "title": "Evidence Bundle Id",
+      "type": "string"
+    },
+    "evidence_bundle_schema": {
+      "title": "Evidence Bundle Schema",
+      "type": "string"
+    },
+    "executed_operations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Executed Operations",
+      "type": "array"
+    },
+    "execution_isolation": {
+      "const": "operator_host_process",
+      "default": "operator_host_process",
+      "title": "Execution Isolation",
+      "type": "string"
+    },
+    "execution_mode": {
+      "enum": [
+        "replay",
+        "live"
+      ],
+      "title": "Execution Mode",
+      "type": "string"
+    },
+    "fault_exercised": {
+      "title": "Fault Exercised",
+      "type": "boolean"
+    },
+    "generator_id": {
+      "title": "Generator Id",
+      "type": "string"
+    },
+    "generator_version": {
+      "title": "Generator Version",
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "title": "Manifest Sha256",
+      "type": "string"
+    },
+    "output_truncated": {
+      "default": false,
+      "title": "Output Truncated",
+      "type": "boolean"
+    },
+    "protocol_report": {
+      "$ref": "#/$defs/ProtocolOracleReport"
+    },
+    "reproduction_command": {
+      "title": "Reproduction Command",
+      "type": "string"
+    },
+    "run_fingerprint": {
+      "title": "Run Fingerprint",
+      "type": "string"
+    },
+    "scenario_spec_sha256": {
+      "title": "Scenario Spec Sha256",
+      "type": "string"
+    },
+    "scheduled_faults": {
+      "minimum": 0,
+      "title": "Scheduled Faults",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "moody_blues.generated_mcp_run.v1",
+      "default": "moody_blues.generated_mcp_run.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seed": {
+      "minimum": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "selected_faults": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Selected Faults",
+      "type": "array"
+    },
+    "spec": {
+      "$ref": "#/$defs/ComposableScenarioSpec"
+    },
+    "target_label": {
+      "title": "Target Label",
+      "type": "string"
+    },
+    "tool_calls": {
+      "minimum": 0,
+      "title": "Tool Calls",
+      "type": "integer"
+    },
+    "trust_model": {
+      "default": "trusted_operator_host",
+      "enum": [
+        "trusted_operator_host",
+        "isolated_sandbox"
+      ],
+      "title": "Trust Model",
+      "type": "string"
+    },
+    "uncertainty_notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Uncertainty Notes",
+      "type": "array"
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict"
+    },
+    "verification_authority": {
+      "enum": [
+        "simulated_replay_outcome",
+        "observed_protocol_behavior"
+      ],
+      "title": "Verification Authority",
+      "type": "string"
+    },
+    "verification_basis": {
+      "const": "protocol_oracle",
+      "default": "protocol_oracle",
+      "title": "Verification Basis",
+      "type": "string"
+    }
+  },
+  "required": [
+    "generator_id",
+    "generator_version",
+    "seed",
+    "environment_fingerprint",
+    "scenario_spec_sha256",
+    "execution_mode",
+    "target_label",
+    "agent_command_label",
+    "agent_command_sha256",
+    "manifest_sha256",
+    "selected_faults",
+    "scheduled_faults",
+    "delivered_faults",
+    "fault_exercised",
+    "verification_authority",
+    "verdict",
+    "uncertainty_notes",
+    "run_fingerprint",
+    "tool_calls",
+    "duration_ms",
+    "agent_exit_code",
+    "protocol_report",
+    "evidence_bundle_schema",
+    "evidence_bundle_id",
+    "reproduction_command",
+    "spec"
+  ],
+  "title": "GeneratedMcpRunEvidence",
+  "type": "object"
+}

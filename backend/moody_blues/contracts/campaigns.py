@@ -61,6 +61,18 @@ CampaignTargetKind = Literal[
     "mcp_live_authorized",
 ]
 
+TrustModel = Literal[
+    "trusted_world_engine",
+    "isolated_sandbox",
+    "trusted_operator_host",
+]
+
+BudgetEnforcementLevel = Literal[
+    "enforced_hard",
+    "post_call_accounted",
+    "advisory_estimate",
+]
+
 FailureClassification = Literal[
     "agent_defect",
     "fault_induced",
@@ -77,14 +89,65 @@ class _Contract(BaseModel):
 
 
 class CampaignBudget(_Contract):
-    """Hard operational ceilings enforced exclusively by trusted coordinator code."""
+    """Operational ceilings enforced by trusted coordinator code (classified hard vs advisory)."""
 
     max_scenarios: int = Field(default=12, ge=1, le=200)
+    max_executions: int | None = Field(default=None, ge=1, le=1_000)
     max_tool_calls: int = Field(default=200, ge=1, le=5_000)
     max_wall_seconds: float = Field(default=120.0, gt=0.0, le=3_600.0)
     max_model_calls: int = Field(default=0, ge=0, le=50)
+    max_inference_cost_usd: float | None = Field(default=None, gt=0.0, le=100.0)
     concurrency_limit: int = Field(default=1, ge=1, le=8)
     max_complexity: int = Field(default=2, ge=1, le=3)
+    max_reproduction_attempts: int = Field(default=20, ge=0, le=200)
+    max_investigation_probes: int = Field(default=40, ge=0, le=400)
+    max_minimization_attempts: int = Field(default=30, ge=0, le=300)
+
+
+class BudgetAccountingSnapshot(_Contract):
+    """Complete execution and budget accounting across primary runs and follow-up probes."""
+
+    primary_executions: int = Field(default=0, ge=0)
+    reproduction_executions: int = Field(default=0, ge=0)
+    investigation_probes: int = Field(default=0, ge=0)
+    minimization_executions: int = Field(default=0, ge=0)
+    total_executions: int = Field(default=0, ge=0)
+    primary_tool_calls: int = Field(default=0, ge=0)
+    followup_tool_calls: int = Field(default=0, ge=0)
+    total_tool_calls: int = Field(default=0, ge=0)
+    model_calls_used: int = Field(default=0, ge=0)
+    estimated_inference_cost_usd: float = Field(default=0.0, ge=0.0)
+    elapsed_seconds: float = Field(default=0.0, ge=0.0)
+    enforcement_levels: dict[str, BudgetEnforcementLevel] = Field(
+        default_factory=dict[str, BudgetEnforcementLevel]
+    )
+
+
+class ExecutionIntentRecord(_Contract):
+    """Transactional intent persisted before starting any primary or follow-up execution."""
+
+    intent_id: str
+    run_id: str
+    kind: Literal["primary", "reproduction", "attribution", "minimization"] = "primary"
+    spec_id: str
+    spec_sha256: str
+    reserved_tool_calls: int = Field(ge=0)
+    recorded_at_utc: AwareDatetime
+    status: Literal["pending", "committed", "interrupted", "failed"] = "pending"
+
+
+class RecoveryEventRecord(_Contract):
+    """Audit record of one transactional crash-recovery reconciliation action."""
+
+    recovered_at_utc: AwareDatetime
+    run_id: str
+    action: Literal[
+        "marked_interrupted",
+        "replayed_orphaned_evidence",
+        "cleared_stale_inflight",
+        "quarantined_corrupt_artifact",
+    ]
+    detail: str
 
 
 class StoppingConditions(_Contract):
@@ -114,7 +177,7 @@ class CampaignSpec(_Contract):
     target_kind: CampaignTargetKind
     descriptor: EnvironmentCapabilityDescriptor
     allowed_faults: list[ComposableFaultKind] = Field(min_length=1, max_length=8)
-    strategy: CampaignStrategy = "adaptive_deterministic"
+    strategy: CampaignStrategy = "trace_aware"
     seed: int = Field(default=0, ge=0, le=(1 << 53) - 1)
     initial_specs: list[ComposableScenarioSpec] = Field(
         default_factory=list[ComposableScenarioSpec], max_length=64
@@ -214,11 +277,15 @@ class CampaignRunRecord(_Contract):
     oracle_kind: OracleKind
     scheduled_faults: int = Field(ge=0)
     delivered_faults: int = Field(ge=0)
+    delivered_fault_events: int = Field(default=0, ge=0)
     scheduled_fault_rules: list[str] = Field(default_factory=list[str])
+    delivered_fault_rules: list[str] = Field(default_factory=list[str])
     delivered_fault_kinds: list[str] = Field(default_factory=list[str])
     executed_operations: list[str] = Field(default_factory=list[str])
     invariants_or_checks_violated: list[str] = Field(default_factory=list[str])
     invariants_or_checks_evaluated: list[str] = Field(default_factory=list[str])
+    incomplete_observations: list[str] = Field(default_factory=list[str])
+    trust_model: TrustModel = "trusted_world_engine"
     fault_combination: str
     tool_calls: int = Field(ge=0)
     duration_ms: float = Field(ge=0.0)
@@ -350,6 +417,10 @@ class CampaignState(_Contract):
         default_factory=list[CausalAttributionReport]
     )
     minimizations: list[MinimizationReport] = Field(default_factory=list[MinimizationReport])
+    intents: list[ExecutionIntentRecord] = Field(default_factory=list[ExecutionIntentRecord])
+    recovery_history: list[RecoveryEventRecord] = Field(default_factory=list[RecoveryEventRecord])
+    budget_accounting: BudgetAccountingSnapshot | None = None
+    execution_config_fingerprints: dict[str, str] = Field(default_factory=dict[str, str])
     stop_reason: str | None = None
 
 
@@ -372,6 +443,9 @@ class CampaignReport(_Contract):
     interrupted_scenarios: int = Field(ge=0)
     scheduled_faults: int = Field(ge=0)
     delivered_faults: int = Field(ge=0)
+    scheduled_fault_rules: int = Field(default=0, ge=0)
+    delivered_fault_rules: int = Field(default=0, ge=0)
+    delivered_fault_events: int = Field(default=0, ge=0)
     delivered_fault_rate: float = Field(ge=0.0, le=1.0)
     operation_coverage: float = Field(ge=0.0, le=1.0)
     fault_mechanism_coverage: float = Field(ge=0.0, le=1.0)
@@ -392,8 +466,11 @@ class CampaignReport(_Contract):
     model_calls_used: int = Field(default=0, ge=0)
     elapsed_seconds: float = Field(ge=0.0)
     remaining_unexplored_conditions: list[str] = Field(default_factory=list[str])
+    incomplete_observations: list[str] = Field(default_factory=list[str])
     failure_signatures: list[FailureSignature] = Field(default_factory=list[FailureSignature])
     uncertainty_notes: list[str] = Field(default_factory=list[str])
+    budget_accounting: BudgetAccountingSnapshot | None = None
+    recovery_events_count: int = Field(default=0, ge=0)
     stop_reason: str | None = None
 
 
@@ -405,12 +482,25 @@ class CampaignEvidenceExport(_Contract):
     exported_at_utc: AwareDatetime
     campaign_id: str
     campaign_spec_sha256: str
+    target_id: str = ""
+    target_version: str = "1.0.0"
+    environment_fingerprint: str = ""
+    execution_config_fingerprints: dict[str, str] = Field(default_factory=dict[str, str])
+    strategy: CampaignStrategy = "trace_aware"
+    seed: int = 0
+    verification_authority: str = "truth_oracle"
+    trust_model: TrustModel = "trusted_world_engine"
+    scenario_fingerprints: dict[str, str] = Field(default_factory=dict[str, str])
     report: CampaignReport
     selection_audit: list[SelectionDecision] = Field(default_factory=list[SelectionDecision])
+    intents: list[ExecutionIntentRecord] = Field(default_factory=list[ExecutionIntentRecord])
+    run_outcomes: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
     attributions: list[CausalAttributionReport] = Field(
         default_factory=list[CausalAttributionReport]
     )
     minimizations: list[MinimizationReport] = Field(default_factory=list[MinimizationReport])
+    recovery_history: list[RecoveryEventRecord] = Field(default_factory=list[RecoveryEventRecord])
+    budget_accounting: BudgetAccountingSnapshot | None = None
     uncertainty_statement: str = (
         "Campaign completion does not imply that every planned fault was delivered or that "
         "untested conditions are safe. ProtocolOracle findings evaluate observed protocol "

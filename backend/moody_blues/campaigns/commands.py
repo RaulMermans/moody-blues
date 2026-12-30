@@ -119,7 +119,7 @@ def add_parsers(sub: argparse._SubParsersAction[Any]) -> None:  # pyright: ignor
             "trace_aware",
             "adaptive_deterministic",
         ),
-        default="adaptive_deterministic",
+        default="trace_aware",
     )
     ci.add_argument("--seed", type=int, default=2801)
     ci.add_argument("--faults", help="Comma-separated allowed fault kinds")

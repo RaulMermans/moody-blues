@@ -443,7 +443,11 @@ def run_campaign_benchmark(
                 for sig in list(state.knowledge.verified_failure_signatures.values())[:2]:
                     min_att += 1
                     m_rep = minimize_campaign_failure(
-                        c_dir, signature_id=sig.signature_id, bindings=bindings, max_attempts=6
+                        c_dir,
+                        signature_id=sig.signature_id,
+                        bindings=bindings,
+                        max_attempts=6,
+                        ignore_campaign_budget=True,
                     )
                     if m_rep.reduction_achieved:
                         min_red += 1
@@ -461,13 +465,8 @@ def run_campaign_benchmark(
                             fi_set.add(s.signature_id)
                         elif s.classification == "agent_defect":
                             bl_set.add(s.signature_id)
-                    b["scheduled"] = int(b["scheduled"]) + rep.scheduled_faults  # type: ignore[arg-type]
-                    capped_deliv = sum(
-                        min(r.delivered_faults, r.scheduled_faults)
-                        for r in state.runs
-                        if r.status == "completed"
-                    )
-                    b["delivered"] = int(b["delivered"]) + capped_deliv  # type: ignore[arg-type]
+                    b["scheduled"] = int(b["scheduled"]) + rep.scheduled_fault_rules  # type: ignore[arg-type]
+                    b["delivered"] = int(b["delivered"]) + rep.delivered_fault_rules  # type: ignore[arg-type]
                     b["op_covs"].append(rep.operation_coverage)  # type: ignore[attr-defined]
                     b["fault_covs"].append(rep.fault_mechanism_coverage)  # type: ignore[attr-defined]
                     b["deliv_covs"].append(rep.delivered_fault_coverage)  # type: ignore[attr-defined]

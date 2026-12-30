@@ -13,7 +13,15 @@ from moody_blues import __version__
 from moody_blues.api.auth import OperatorGate
 from moody_blues.api.errors import install_error_handlers
 from moody_blues.api.middleware import RequestIdMiddleware
-from moody_blues.api.routes import containment, health, investigations, mcp_proxy, operator, sandbox
+from moody_blues.api.routes import (
+    campaigns,
+    containment,
+    health,
+    investigations,
+    mcp_proxy,
+    operator,
+    sandbox,
+)
 from moody_blues.config import Settings, get_settings
 from moody_blues.explorer.factories import default_factory
 from moody_blues.explorer.jobs import JobManager, JobStore, WorkflowFactory
@@ -96,6 +104,7 @@ def create_app(
     if settings.environment != "production":
         app.include_router(sandbox.router)
     app.include_router(investigations.router)
+    app.include_router(campaigns.router)
     app.include_router(containment.router)
     app.include_router(operator.router)
     app.include_router(mcp_proxy.router)

@@ -52,6 +52,7 @@ from moody_blues.mcp_proxy.compiler import compile_scenario_spec, read_manifest
 from moody_blues.mcp_proxy.ledger import read_ledger
 from moody_blues.mcp_proxy.oracle import ProtocolOracle
 from moody_blues.mcp_proxy.server import validate_live_fault_authorization
+from moody_blues.mcp_proxy.stdio_relay import SupervisorProxyBridge
 from moody_blues.scenarios.validator import ScenarioValidationError, validate_scenario_spec
 from moody_blues.scenarios.world_adapter import ReproductionAuthorizationError
 
@@ -95,14 +96,18 @@ class GeneratedMcpRunEvidence(BaseModel):
     scenario_spec_sha256: str
     execution_mode: Literal["replay", "live"]
     execution_isolation: Literal["operator_host_process"] = "operator_host_process"
+    trust_model: Literal["trusted_operator_host", "isolated_sandbox"] = "trusted_operator_host"
     target_label: str
     agent_command_label: str
     agent_command_sha256: str
     manifest_sha256: str
     cassette_sha256: str | None = None
     selected_faults: list[str]
+    executed_operations: list[str] = Field(default_factory=list[str])
     scheduled_faults: int = Field(ge=0)
     delivered_faults: int = Field(ge=0)
+    delivered_fault_kinds: list[str] = Field(default_factory=list[str])
+    delivered_fault_rules: list[str] = Field(default_factory=list[str])
     fault_exercised: bool
     verification_basis: Literal["protocol_oracle"] = "protocol_oracle"
     verification_authority: Literal["simulated_replay_outcome", "observed_protocol_behavior"]
@@ -157,11 +162,12 @@ def build_safe_subprocess_env(
     proxy_argv: Sequence[str],
     spec_id: str,
     claim_path: Path,
+    relay_token: str | None = None,
     allow_env: Sequence[str] = (),
 ) -> dict[str, str]:
     """Build a minimal allowlisted subprocess environment free of host secrets.
 
-    Never exposes ``MOODY_PROXY_LEDGER`` or trusted proxy paths to the external consumer.
+    Never exposes ``MOODY_PROXY_LEDGER``, fault-plan paths, or raw cassette paths to the consumer.
     """
     env: dict[str, str] = {}
     allowed_keys = set(SAFE_BASE_ENV_KEYS) | set(allow_env)
@@ -172,6 +178,8 @@ def build_safe_subprocess_env(
     env["MOODY_PROXY_CMD"] = json.dumps(list(proxy_argv))
     env["MOODY_SPEC_ID"] = spec_id
     env["MOODY_AGENT_CLAIM_FILE"] = str(claim_path)
+    if relay_token is not None:
+        env["MOODY_PROXY_RELAY_TOKEN"] = relay_token
     return env
 
 
@@ -365,9 +373,13 @@ def execute_mcp_spec(
     with (
         TemporaryDirectory(prefix="mb-mcp-trusted-") as trusted_str,
         TemporaryDirectory(prefix="mb-mcp-claim-") as claim_str,
+        TemporaryDirectory(prefix="mb-mcp-relay-") as relay_str,
     ):
         trusted_dir = Path(trusted_str)
         claim_dir = Path(claim_str)
+        relay_dir = Path(relay_str)
+        os.chmod(trusted_dir, 0o700)
+        os.chmod(relay_dir, 0o700)
         ledger_path = trusted_dir / "session.jsonl"
         claim_path = claim_dir / "agent-claim.txt"
 
@@ -388,20 +400,39 @@ def execute_mcp_spec(
             proxy_argv += ["--fault-plan", str(plan_path)]
         proxy_argv += ["--ledger", str(ledger_path)]
 
+        # Trusted supervisor runs the real proxy directly behind an opaque AF_UNIX socket relay so
+        # MOODY_PROXY_CMD never leaks ledger, fault-plan, cassette, or upstream target paths.
+        bridge = SupervisorProxyBridge(proxy_argv, socket_dir=relay_dir)
+        bridge.start()
+        relay_argv = [
+            sys.executable,
+            "-m",
+            "moody_blues.mcp_proxy.stdio_relay",
+            "--sock",
+            str(bridge.socket_path),
+            "--token",
+            bridge.token,
+        ]
+
         child_env = build_safe_subprocess_env(
-            proxy_argv=proxy_argv,
+            proxy_argv=relay_argv,
             spec_id=spec.spec_id,
             claim_path=claim_path,
             allow_env=allow_env,
         )
 
         started = perf_counter()
-        exit_code, _stdout, stderr_bytes, truncated, timed_out, cancelled = _run_bounded_subprocess(
-            agent_command,
-            env=child_env,
-            timeout_seconds=wall,
-            cancel=cancel,
-        )
+        try:
+            exit_code, _stdout, stderr_bytes, truncated, timed_out, cancelled = (
+                _run_bounded_subprocess(
+                    agent_command,
+                    env=child_env,
+                    timeout_seconds=wall,
+                    cancel=cancel,
+                )
+            )
+        finally:
+            bridge.close()
         duration_ms = round((perf_counter() - started) * 1000.0, 3)
 
         if cancelled:
@@ -449,10 +480,18 @@ def execute_mcp_spec(
             bundle_out.write_text(bundle.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
     scheduled = len(spec.fault_schedule.entries)
-    delivered = sum(oracle_report.faults_delivered.values())
+    observed_ops = sorted({call.tool_name for call in session.calls})
+    observed_fault_kinds = sorted(
+        {call.injected_fault_kind for call in session.calls if call.injected_fault_kind is not None}
+    )
+    observed_fault_rules = sorted(
+        {call.injected_fault_id for call in session.calls if call.injected_fault_id is not None}
+    )
+    delivered = sum(1 for call in session.calls if call.injected_fault_kind is not None)
     notes: list[str] = [
         *compile_warnings,
-        "External MCP consumer ran as an operator-supplied host process (not a Docker sandbox).",
+        "External MCP consumer ran under trust_model=trusted_operator_host "
+        "(explicitly authorized host process with opaque proxy relay; not hostile-code sandboxed).",
     ]
     if scheduled > 0 and delivered == 0:
         notes.append("scheduled faults were never delivered during this MCP run")
@@ -491,9 +530,13 @@ def execute_mcp_spec(
             f"{e.rule_id}:{e.fault_kind}@{e.target_tool}#call={e.trigger_on_call}"
             for e in spec.fault_schedule.entries
         ],
+        executed_operations=observed_ops,
         scheduled_faults=scheduled,
         delivered_faults=delivered,
+        delivered_fault_kinds=observed_fault_kinds,
+        delivered_fault_rules=observed_fault_rules,
         fault_exercised=(scheduled == 0) or (delivered > 0),
+        trust_model="trusted_operator_host",
         verification_authority=(
             "simulated_replay_outcome" if is_replay else "observed_protocol_behavior"
         ),
