@@ -81,11 +81,17 @@ class Settings(BaseSettings):
     # Investigation Explorer. Public reads serve only the committed, hash-pinned bundles.
     # None means the repository defaults (``evidence/recorded`` and ``.artifacts``).
     recorded_evidence_dir: Path | None = None
+    public_campaigns_dir: Path | None = None
     artifacts_dir: Path | None = None
     # None means the committed ``evidence/containment/report.json``.
     containment_report: Path | None = None
-    # Operator access to the job API. Unset means every operator route refuses.
+    # Operator access to job API and private campaigns. Unset means every operator route refuses.
     operator_token: SecretStr | None = None
+    # Least-privilege read-only consumer token for private campaign evidence. Cannot invoke
+    # operator routes or modify evidence. Unset means private campaigns require operator_token.
+    campaign_reader_token: SecretStr | None = None
+    # Optional allowlist of private campaign IDs visible to campaign_reader_token (empty = all).
+    campaign_reader_scopes: tuple[str, ...] = ()
     # A separate switch for missions that spend money. Off unless the owner turns it on.
     live_runs_enabled: bool = False
 
@@ -98,11 +104,11 @@ class Settings(BaseSettings):
     sandbox_pids_limit: int = Field(default=64, ge=8, le=1024)
     sandbox_output_limit_bytes: int = Field(default=64_000, ge=1_000, le=1_000_000)
 
-    @field_validator("operator_token")
+    @field_validator("operator_token", "campaign_reader_token")
     @classmethod
     def _operator_token_is_strong(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and 0 < len(value.get_secret_value()) < MIN_OPERATOR_TOKEN_CHARS:
-            raise ValueError(f"operator token must be at least {MIN_OPERATOR_TOKEN_CHARS} chars")
+            raise ValueError(f"auth token must be at least {MIN_OPERATOR_TOKEN_CHARS} chars")
         return value
 
     @property

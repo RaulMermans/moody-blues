@@ -11,8 +11,11 @@
           "type": "string"
         },
         "canonical_format": {
-          "const": "mb-jcs-v1",
-          "default": "mb-jcs-v1",
+          "default": "mb-jcs-v2",
+          "enum": [
+            "mb-jcs-v1",
+            "mb-jcs-v2"
+          ],
           "title": "Canonical Format",
           "type": "string"
         },

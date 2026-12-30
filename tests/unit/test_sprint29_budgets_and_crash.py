@@ -199,7 +199,9 @@ def test_concurrent_resume_prevented_by_exclusive_lock(tmp_path: Path) -> None:
         ("before_intent", 1, None),
         ("after_intent_before_execution", 1, "marked_interrupted"),
         ("before_evidence_persist", 1, "marked_interrupted"),
-        ("during_evidence_persist", 1, "replayed_orphaned_evidence"),
+        # Sprint 30 fix: during_evidence_persist now triggers mid-write before os.replace,
+        # leaving a partial .tmp file that recovery quarantines while marking the run interrupted.
+        ("during_evidence_persist", 1, "quarantined_corrupt_artifact"),
         ("after_evidence_before_checkpoint", 1, "replayed_orphaned_evidence"),
         ("after_checkpoint_before_clear_inflight", 2, "cleared_stale_inflight"),
     ],

@@ -17,12 +17,17 @@ import contextlib
 import hmac
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Sequence
 from pathlib import Path
+
+# macOS AF_UNIX sun_path is limited to 104 bytes (108 on Linux).
+_MAX_UNIX_SOCKET_PATH_BYTES = 96
 
 
 def _pipe_stream_to_sock(src_fd: int, sock: socket.socket) -> None:
@@ -58,7 +63,17 @@ class SupervisorProxyBridge:
 
     def __init__(self, proxy_argv: Sequence[str], *, socket_dir: Path) -> None:
         self._proxy_argv = list(proxy_argv)
-        self.socket_path = socket_dir / "relay.sock"
+        self._owned_socket_dir: Path | None = None
+        candidate = socket_dir / "relay.sock"
+        if len(str(candidate).encode("utf-8")) > _MAX_UNIX_SOCKET_PATH_BYTES:
+            # Fallback to a short owner-only (0700) directory when $TMPDIR exceeds macOS sun_path.
+            short_root = Path(os.sep) / "tmp"
+            short_dir = Path(tempfile.mkdtemp(prefix="mb-", dir=short_root))
+            os.chmod(short_dir, 0o700)
+            self._owned_socket_dir = short_dir
+            self.socket_path = short_dir / "r.sock"
+        else:
+            self.socket_path = candidate
         self.token = secrets.token_hex(32)
         self._server_sock: socket.socket | None = None
         self._proxy_proc: subprocess.Popen[bytes] | None = None
@@ -187,6 +202,9 @@ class SupervisorProxyBridge:
             self._thread = None
         if self.socket_path.exists():
             self.socket_path.unlink(missing_ok=True)
+        if self._owned_socket_dir is not None:
+            shutil.rmtree(self._owned_socket_dir, ignore_errors=True)
+            self._owned_socket_dir = None
 
 
 def run_relay(socket_path: Path, token: str) -> int:

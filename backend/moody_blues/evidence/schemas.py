@@ -20,6 +20,7 @@ from moody_blues.contracts.connectivity import (
 )
 from moody_blues.contracts.mcp_proxy import ProxyEvidenceBundle, ProxyEvidenceBundleV2
 from moody_blues.contracts.scenario_composition import ComposableScenarioSpec
+from moody_blues.evidence.api_contracts import CampaignDetailResponse, CampaignListResponse
 from moody_blues.evidence.delivery import ReceiverCapabilities
 from moody_blues.evidence.signing import SignedEvidenceManifest, TrustedKeyRing
 from moody_blues.evidence.verify import CampaignVerificationResult
@@ -86,6 +87,14 @@ PUBLIC_CONTRACT_MODELS: dict[str, tuple[type[BaseModel], str]] = {
     "receiver-capabilities.v1.schema.json": (
         ReceiverCapabilities,
         "https://moody-blues.dev/schemas/receiver-capabilities.v1.schema.json",
+    ),
+    "campaign-list.v1.schema.json": (
+        CampaignListResponse,
+        "https://moody-blues.dev/schemas/campaign-list.v1.schema.json",
+    ),
+    "campaign-detail.v1.schema.json": (
+        CampaignDetailResponse,
+        "https://moody-blues.dev/schemas/campaign-detail.v1.schema.json",
     ),
 }
 

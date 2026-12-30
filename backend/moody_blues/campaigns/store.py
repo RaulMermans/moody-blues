@@ -73,13 +73,25 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
-def durable_write_json(path: Path, payload: dict[str, Any]) -> None:
+def durable_write_json(
+    path: Path,
+    payload: dict[str, Any],
+    *,
+    mid_write_hook: Callable[[], None] | None = None,
+) -> None:
     """Atomically write JSON with fsync on file and parent directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
     data = (json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode("utf-8")
     with open(tmp, "wb") as fh:
-        fh.write(data)
+        if mid_write_hook is not None:
+            # Write partial prefix, flush to disk, then invoke hook to test mid-write crashes.
+            fh.write(data[: max(1, len(data) // 3)])
+            fh.flush()
+            mid_write_hook()
+            fh.write(data[max(1, len(data) // 3) :])
+        else:
+            fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
@@ -235,8 +247,15 @@ class TransactionalCampaignStore:
         self.ensure_dirs()
         self._maybe_crash("before_evidence_persist")
         ev_file = self.runs_dir / f"{run_id}.json"
-        durable_write_json(ev_file, evidence_payload)
-        self._maybe_crash("during_evidence_persist")
+        durable_write_json(
+            ev_file,
+            evidence_payload,
+            mid_write_hook=(
+                (lambda: self._maybe_crash("during_evidence_persist"))
+                if self._crash_hook is not None
+                else None
+            ),
+        )
         ev_sha = hashlib.sha256(ev_file.read_bytes()).hexdigest()
         self.append_journal(
             "evidence_committed",
@@ -334,6 +353,21 @@ class TransactionalCampaignStore:
                     )
                 )
                 changed = True
+
+        # 1b. Quarantine any corrupted/truncated evidence JSON files in runs/.
+        if self.runs_dir.is_dir():
+            for ev_candidate in sorted(self.runs_dir.glob("*.json")):
+                if self._try_parse_evidence(ev_candidate) is None:
+                    q = self._quarantine_file(ev_candidate)
+                    recovery_history.append(
+                        RecoveryEventRecord(
+                            recovered_at_utc=_utc_now(),
+                            run_id=ev_candidate.stem,
+                            action="quarantined_corrupt_artifact",
+                            detail=f"Quarantined corrupted run evidence file to {q.name}",
+                        )
+                    )
+                    changed = True
 
         # 2. Collect all inflight markers (both new inflight/*.json and legacy inflight.json).
         markers: list[Path] = []

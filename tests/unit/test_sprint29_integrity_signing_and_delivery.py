@@ -506,10 +506,20 @@ def test_readonly_campaign_api_and_path_traversal_refusal(tmp_path: Path) -> Non
     )
     (dest / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
 
-    settings = Settings(artifacts_dir=artifacts_root)
-    client = TestClient(create_app(settings))
+    from pydantic import SecretStr
 
-    r_list = client.get("/campaigns")
+    op_token = "operator-token-sprint29-30-security-test-1234"
+    settings = Settings(artifacts_dir=artifacts_root, operator_token=SecretStr(op_token))
+    client = TestClient(create_app(settings))
+    auth_headers = {"Authorization": f"Bearer {op_token}"}
+
+    # Unauthenticated callers see zero private campaigns and fail closed (Sprint 30 §3.3).
+    r_anon = client.get("/campaigns")
+    assert r_anon.status_code == 200
+    assert r_anon.json()["campaigns"] == []
+    assert client.get(f"/campaigns/{cid}").status_code == 401
+
+    r_list = client.get("/campaigns", headers=auth_headers)
     assert r_list.status_code == 200
     items = r_list.json()["campaigns"]
     assert len(items) == 1
@@ -517,14 +527,14 @@ def test_readonly_campaign_api_and_path_traversal_refusal(tmp_path: Path) -> Non
     assert items[0]["verification_status"] == "valid_and_signed"
     assert items[0]["signer_key_id"] == rec.key_id
 
-    r_detail = client.get(f"/campaigns/{cid}")
+    r_detail = client.get(f"/campaigns/{cid}", headers=auth_headers)
     assert r_detail.status_code == 200
     assert r_detail.json()["verification"]["status"] == "valid_and_signed"
 
-    r_ver = client.get(f"/campaigns/{cid}/verify")
+    r_ver = client.get(f"/campaigns/{cid}/verify", headers=auth_headers)
     assert r_ver.status_code == 200
     assert r_ver.json()["exit_code"] == 0
 
     # Path traversal / invalid ID refused with 404.
-    assert client.get("/campaigns/..%2F..%2Fetc%2Fpasswd").status_code == 404
-    assert client.get("/campaigns/not-a-valid-id").status_code == 404
+    assert client.get("/campaigns/..%2F..%2Fetc%2Fpasswd", headers=auth_headers).status_code == 404
+    assert client.get("/campaigns/not-a-valid-id", headers=auth_headers).status_code == 404

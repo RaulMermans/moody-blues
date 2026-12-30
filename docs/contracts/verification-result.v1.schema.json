@@ -142,6 +142,18 @@
       ],
       "default": null,
       "title": "Verification Authority"
+    },
+    "verified_export_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Verified Export Sha256"
     }
   },
   "required": [

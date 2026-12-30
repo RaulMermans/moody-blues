@@ -57,5 +57,10 @@ def recorded_dir(settings: Settings) -> Path:
     return settings.recorded_evidence_dir or REPO_ROOT / "evidence" / "recorded"
 
 
+def public_campaigns_dir(settings: Settings) -> Path:
+    """Explicitly approved public demonstration campaign evidence (read-only)."""
+    return settings.public_campaigns_dir or recorded_dir(settings) / "campaigns"
+
+
 def containment_report_path(settings: Settings) -> Path:
     return settings.containment_report or REPO_ROOT / "evidence" / "containment" / "report.json"

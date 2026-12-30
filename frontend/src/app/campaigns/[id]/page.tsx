@@ -15,17 +15,58 @@ async function CampaignDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const loaded = await getCampaign(id);
   if (!loaded.ok) return <FailurePanel failure={loaded} />;
-  const { export: bundle, verification } = loaded.data;
+  const { export: bundle, verification, visibility } = loaded.data;
   const rep = bundle.report;
+  const isVerificationValid =
+    verification.status === "valid_and_signed" || verification.status === "valid_unsigned";
 
   return (
     <div className="flex flex-col gap-8">
       <div className="flex items-center justify-between">
-        <Link href="/campaigns" className="text-sm text-muted hover:text-foreground">
+        <Link
+          href="/campaigns"
+          className="text-sm text-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-truth"
+        >
           ← All campaigns
         </Link>
         <code className="font-mono text-xs text-faint">{id}</code>
       </div>
+      <header className="flex flex-col gap-1">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          {rep.campaign_name}
+        </h1>
+        <p className="font-mono text-xs text-faint">
+          visibility={visibility} · target={bundle.target_id} ({bundle.target_version}) · strategy=
+          {bundle.strategy} · seed={bundle.seed}
+          {verification.verified_export_sha256
+            ? ` · export_sha256=${verification.verified_export_sha256.slice(0, 16)}`
+            : ""}
+        </p>
+      </header>
+      {!isVerificationValid && (
+        <section
+          role="alert"
+          data-testid="campaign-verification-alert"
+          className="border border-bad/50 bg-bad/5 p-5"
+        >
+          <h2 className="text-base font-semibold text-bad">
+            Evidence verification failed ({verification.status})
+          </h2>
+          <p className="mt-1 text-sm text-muted">
+            Cryptographic or accounting verification did not pass for this campaign bundle. Do not
+            treat these results as verified evidence.
+          </p>
+          {verification.issues.length > 0 && (
+            <ul className="mt-2 list-disc pl-5 font-mono text-xs text-faint">
+              {verification.issues.map((issue) => (
+                <li key={`${issue.code}-${issue.message}`}>
+                  [{issue.code}] {issue.message}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       <section className="flex flex-col gap-3" aria-label="Campaign summary">
         <div className="flex flex-wrap items-center gap-2">
           <Tag tone={rep.status === "completed" ? "good" : "warn"}>{rep.status}</Tag>

@@ -1,42 +1,28 @@
-# Compatibility
+# Platform Compatibility Matrix (v0.1.0 Release Candidate)
 
-For v0.1.0, developer alpha. Nothing here promises compatibility with a future version.
+_Updated in Sprint 30 (2026-12-30). Support claims reflect only environments actually exercised,
+never extrapolated from unit tests alone._
 
-| Component | Version | Stability |
-|---|---|---|
-| Product | 0.1.0 | Alpha |
-| Python SDK, `moody-blues-sdk` | 0.1.1 | Alpha. Locally built wheel/sdist; not yet on PyPI |
-| Agent protocol | `mb-agent/1` | Alpha. A change an existing agent cannot ignore becomes a new protocol version |
-| World contract | `mb-world/1` | **Alpha, subject to change.** Not a stable plugin ABI. Worlds are trusted code registered in the source |
-| Experiment protocol | `mb-exp/1` | Internal |
-| Evidence schema (worlds/experiments) | 1, 2, 3 | Every version stays readable. 2 holds an external run, 3 a run from another world |
-| Proxy evidence bundle | `moody_blues.proxy_evidence.v1` | Public alpha contract (`ProxyEvidenceBundle`). Breaking changes require a new `schema_version` |
-| Composable scenario contract | `moody_blues.scenario_spec.v1` | Foundational alpha contract for Sprint 26+ procedural generation |
+## 1. Operating Systems & Architectures
 
-## SDK and protocol
-
-| SDK | `mb-agent/1` | `record_id` in a final report | Notes |
+| Platform | Classification | What Was Verified | Known Boundaries / Notes |
 |---|---|---|---|
-| 0.1.1 | Yes | Yes | Current |
-| 0.1.0 | Yes | Before or after, unknown (KI-78) | Still accepted. `bundle_sha256` in the evidence identifies exactly what ran |
+| **Linux AMD64 (Ubuntu, GitHub Actions CI)** | **Qualified** | Full Python test suite (`1,700+` tests), Ruff, strict Pyright, real Docker sandbox integration & containment (`-m docker`), Playwright + axe against real backend + production Next.js build, shellcheck, Caddyfile, secret scan | Primary reference target for CI and self-hosted deployment |
+| **macOS Apple Silicon (`Darwin arm64`)** | **Partially qualified** | Clean outside-repo wheel install & 20-step lifecycle, all offline Python suites, 10 real OS `SIGKILL` crash boundaries, `fcntl.flock` race, `AF_UNIX` opaque relay (with short `0700` fallback for macOS 104-byte `sun_path`), Node.js cross-language `mb-jcs-v2` vectors, Playwright + axe Campaign Viewer, PydanticAI `2.85.0` MCP consumer | Docker sandbox containment was `BLOCKED_BY_LOCAL_DEPENDENCY` on the local Sprint 30 test host (Docker daemon not running); Docker Desktop/OrbStack not independently benchmarked in Sprint 30 |
+| **Linux ARM64** | **Not verified** | Not exercised in local or hosted CI | Expected to match Linux AMD64 behavior; requires verification before claiming qualification |
+| **macOS Intel (`Darwin x86_64`)** | **Not verified** | Not exercised in local or hosted CI | — |
+| **Windows (native)** | **Unsupported** | Not supported | Campaign locking (`fcntl.flock`), opaque MCP proxy relay (`socket.AF_UNIX`), and process-group termination (`os.killpg` / `start_new_session`) are POSIX-specific |
+| **Windows via WSL2 (Ubuntu)** | **Not verified** | Not exercised | POSIX APIs exist inside WSL2 Linux, but installation, Docker socket forwarding, and `fsync` behavior have not been verified |
 
-Both versions report `mb-agent/1`. `record_id` is additive, so an agent that ignores it keeps working.
+## 2. Runtimes & Tooling
 
-## Runtimes
-
-| Runtime | Supported |
-|---|---|
-| Python 3.12 or newer, for the SDK and backend | Yes. The sandbox image is `python:3.12-slim`, pinned by digest |
-| Node 20.9 or newer, pnpm 10 | Yes |
-| Other languages, agent frameworks | **Sandboxed worlds:** No (Python 3.12+ stdlib-only through `mb-agent/1`). **MCP Proxy:** Yes, any MCP client over stdio/Streamable HTTP (graded by `ProtocolOracle`, not `TruthOracle`) |
-
-## Model providers
-
-| Provider | State |
-|---|---|
-| Labeled fixture | Default. Not a model, and says nothing about any LLM |
-| Ollama, local | Experimental. Verified on one Mac with one small model |
-| Vultr Serverless Inference | Used for past evaluations. Paid, operator only, and never used by a default command. A real hosted model has not driven an external agent |
-| Any other provider | Not supported |
-
-Operating systems: [supported platforms](supported-platforms.md).
+| Component | Supported Version | Verified Version | Status |
+|---|---|---|---|
+| **Python (backend, CLI, SDK)** | `>= 3.12` | `3.12.13` (local macOS & Linux CI) | **Qualified** (`3.13` not verified) |
+| **Node.js (frontend & TS MCP consumer)** | `>= 20.9` | `v20.20.0` (local), `20.x` (CI) | **Qualified** |
+| **Package manager (Python)** | `uv` / `pip` (PEP 517 wheels) | `uv 0.11.14` | **Qualified** |
+| **Package manager (Frontend)** | `pnpm` | `pnpm 10.26.0` | **Qualified** |
+| **Docker Engine (for `mb-agent/1` sandboxes)** | Docker API v1.41+ (Linux cgroups v2) | GitHub Actions Ubuntu Docker runner | **Qualified** on Linux AMD64; optional for offline world/MCP-replay CLI usage |
+| **External MCP consumers** | Python, TypeScript/Node.js, PydanticAI v2 | Python `3.12`, Node `20.20`, `pydantic-ai 2.85.0` | **Qualified** over stdio + opaque `AF_UNIX` relay (`trusted_operator_host`) |
+| **MCP upstream transports** | `stdio`, Streamable HTTP | `fastmcp 4.2.11` | **Qualified** (client-facing Streamable HTTP intentionally not added) |
+| **Reeprov interoperability** | `moody_blues.proxy_evidence.v1` | `Reeprov 0.2.0-beta.1` (`afeccdf`) | **V1 Qualified**; V2/campaign intake unsupported by Reeprov `0.2.0-beta.1` (`HTTP 422`) |
