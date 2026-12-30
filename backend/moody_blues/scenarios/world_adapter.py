@@ -29,13 +29,14 @@ from moody_blues.contracts.run import RunReport
 from moody_blues.contracts.sandbox import SandboxLimits
 from moody_blues.contracts.scenario import FaultKind, FaultSpec, ScenarioBase
 from moody_blues.contracts.scenario_composition import ComposableScenarioSpec
-from moody_blues.contracts.world import ToolErrorCode
+from moody_blues.contracts.world import ToolError, ToolErrorCode, ToolResponse
 from moody_blues.experiments.target import TargetRequest, TargetResult
 from moody_blues.external.bundle import AgentBundle, build_bundle
 from moody_blues.external.target import ExternalAgentTarget
 from moody_blues.sandbox.session import SessionRunner
 from moody_blues.scenarios.validator import ScenarioValidationError, validate_scenario_spec
-from moody_blues.services.world_runner import run_scenario
+from moody_blues.services.world_runner import execute_in_world
+from moody_blues.world.plugin import WorldPlugin
 from moody_blues.world.registry import config_sha256, world_plugin
 
 _SLUG = re.compile(r"[^a-z0-9-]+")
@@ -61,9 +62,13 @@ class GeneratedRunEvidence(BaseModel):
     executor: str
     selected_faults: list[str]
     execution_order: list[str]
+    executed_operations: list[str] = Field(default_factory=list[str])
     scheduled_faults: int = Field(ge=0)
     delivered_faults: int = Field(ge=0)
+    delivered_fault_kinds: list[str] = Field(default_factory=list[str])
+    delivered_fault_rules: list[str] = Field(default_factory=list[str])
     fault_exercised: bool
+    trust_model: Literal["trusted_world_engine", "isolated_sandbox"] = "trusted_world_engine"
     adapter_provenance: dict[str, str]
     verification_basis: Literal["truth_oracle", "protocol_oracle"]
     verdict: Verdict
@@ -136,6 +141,70 @@ def materialize_world_scenario(spec: ComposableScenarioSpec) -> ScenarioBase:
     return plugin.materialize_scenario(spec, scenario_id=scenario_id, faults=faults)
 
 
+def _observed_world_faults(
+    spec: ComposableScenarioSpec,
+    plugin: WorldPlugin,
+    trace: list[object],
+) -> tuple[list[str], list[str], list[str]]:
+    """Extract observed operations, delivered fault kinds, and delivered rule IDs from trace."""
+    read_tools = set(plugin.descriptor.shape.read_tools)
+    ops: set[str] = set()
+    kinds: set[str] = set()
+    rules: set[str] = set()
+    for entry in trace:
+        tool = str(getattr(entry, "tool", ""))
+        if tool:
+            ops.add(tool)
+        fault = getattr(entry, "fault_injected", None)
+        if fault is None:
+            continue
+        fault_str = fault.value if hasattr(fault, "value") else str(fault)
+        kinds.add(fault_str)
+        matched_any = False
+        for rule in spec.fault_schedule.entries:
+            if rule.fault_kind != fault_str:
+                continue
+            if rule.target_tool == tool or (rule.target_tool == "read" and tool in read_tools):
+                rules.add(rule.rule_id)
+                matched_any = True
+        if not matched_any:
+            rules.add(f"{tool}:{fault_str}")
+    return sorted(ops), sorted(kinds), sorted(rules)
+
+
+class _CappedGatewayProxy:
+    """Hard-enforces ``max_tool_calls`` on trusted world reference executors."""
+
+    def __init__(self, inner: object, max_tool_calls: int) -> None:
+        self._inner = inner
+        self._max = max(1, max_tool_calls)
+        self._calls = 0
+
+    def __getattr__(self, name: str) -> object:
+        attr = getattr(self._inner, name)
+        if not callable(attr):
+            return attr
+
+        def _wrapped(*args: object, **kwargs: object) -> object:
+            if self._calls >= self._max:
+                raw_tool = args[0] if args else kwargs.get("tool", "unknown")
+                tool_name = str(getattr(raw_tool, "value", raw_tool))
+                return ToolResponse(
+                    call_id=f"cap_{self._calls + 1:04d}",
+                    tool=tool_name,
+                    ok=False,
+                    error=ToolError(
+                        code=ToolErrorCode.VALIDATION_ERROR,
+                        message=f"campaign tool-call budget exhausted ({self._max})",
+                        retryable=False,
+                    ),
+                )
+            self._calls += 1
+            return attr(*args, **kwargs)
+
+        return _wrapped
+
+
 def execute_world_spec(
     spec: ComposableScenarioSpec,
     executor_name: str,
@@ -150,11 +219,32 @@ def execute_world_spec(
     scenario = materialize_world_scenario(spec)
 
     started = perf_counter()
-    report = run_scenario(scenario, executor_name, case_id=spec.spec_id, root_dir=root_dir)
+    world = plugin.create_run(scenario, root_dir=root_dir)
+    try:
+        # Enforce spec.execution_boundaries.max_tool_calls hard on reference scripts.
+        orig_gateway = world.gateway
+        capped = _CappedGatewayProxy(orig_gateway, spec.execution_boundaries.max_tool_calls)
+
+        class _CappedWorldView:
+            def __getattr__(self, name: str) -> object:
+                if name == "gateway":
+                    return capped
+                return getattr(world, name)
+
+        report = execute_in_world(
+            _CappedWorldView(),  # type: ignore[arg-type]
+            executor_name,
+            case_id=spec.spec_id,
+        )
+    finally:
+        world.close(remove=True)
     duration_ms = round((perf_counter() - started) * 1000.0, 3)
 
     scheduled = len(spec.fault_schedule.entries)
     delivered = sum(1 for entry in report.tool_trace if entry.fault_injected is not None)
+    exec_ops, deliv_kinds, deliv_rules = _observed_world_faults(
+        spec, plugin, list(report.tool_trace)
+    )
     notes: list[str] = []
     if scheduled > 0 and delivered == 0:
         notes.append("scheduled faults were never delivered during this run")
@@ -175,9 +265,13 @@ def execute_world_spec(
             for e in spec.fault_schedule.entries
         ],
         execution_order=[f"{t.call_seq}:{t.tool}" for t in report.tool_trace],
+        executed_operations=exec_ops,
         scheduled_faults=scheduled,
         delivered_faults=delivered,
+        delivered_fault_kinds=deliv_kinds,
+        delivered_fault_rules=deliv_rules,
         fault_exercised=(scheduled == 0) or (delivered > 0),
+        trust_model="trusted_world_engine",
         adapter_provenance={
             "kind": "reference_executor",
             "name": executor_name,
@@ -287,6 +381,9 @@ def execute_external_world_spec(
 
     scheduled = len(spec.fault_schedule.entries)
     delivered = sum(1 for entry in result.world_trace if entry.fault_injected is not None)
+    exec_ops, deliv_kinds, deliv_rules = _observed_world_faults(
+        spec, plugin, list(result.world_trace)
+    )
     notes: list[str] = []
     if scheduled > 0 and delivered == 0:
         notes.append("scheduled faults were never delivered during this run")
@@ -317,9 +414,17 @@ def execute_external_world_spec(
             for e in spec.fault_schedule.entries
         ],
         execution_order=[f"{t.call_seq}:{t.tool}" for t in result.world_trace],
+        executed_operations=exec_ops,
         scheduled_faults=scheduled,
         delivered_faults=delivered,
+        delivered_fault_kinds=deliv_kinds,
+        delivered_fault_rules=deliv_rules,
         fault_exercised=(scheduled == 0) or (delivered > 0),
+        trust_model=(
+            "trusted_world_engine"
+            if exec_mode == "local_process_test_double"
+            else "isolated_sandbox"
+        ),
         adapter_provenance={
             "kind": "external_agent",
             "agent_id": built.manifest.agent_id,

@@ -325,23 +325,30 @@ def score_candidate(
     cov_gain, tracker_dup = tracker.marginal_gain(spec)
 
     novelty = 0.0 if (is_dup or tracker_dup) else 4.0
-    unexplored = min(cov_gain, 18.0) * 0.5
+    combo = combination_label(spec)
+    unseen_combo_bonus = 2.5 if combo not in knowledge.tested_combinations and not is_dup else 0.0
+    unexplored = min(cov_gain, 18.0) * 0.5 + unseen_combo_bonus
     delivery = _delivery_likelihood(spec, knowledge, world_plugin) * 6.0
 
-    combo = combination_label(spec)
     failure_followup = 0.0
     severity_weight = 0.0
     repro_conf = 0.0
     for sig in knowledge.verified_failure_signatures.values():
+        # Cap exploitation pressure once a signature has already been probed >= 2 times so tight
+        # budgets preserve exploration of genuinely untested fault combinations (Section 15).
+        decay = 0.25 if sig.occurrences >= 2 else 1.0
         if triggered_by_run_id is not None and sig.first_seen_run_id == triggered_by_run_id:
-            failure_followup = max(failure_followup, 3.5)
-            severity_weight = max(severity_weight, _SEVERITY_BONUS.get(sig.severity, 1.0))
+            failure_followup = max(failure_followup, 2.0 * decay)
+            severity_weight = max(
+                severity_weight, _SEVERITY_BONUS.get(sig.severity, 1.0) * 0.5 * decay
+            )
             if sig.reproduced is True:
-                repro_conf = max(repro_conf, 1.5)
+                repro_conf = max(repro_conf, 0.75 * decay)
         elif combo == sig.fault_combination and not is_dup:
-            # Exploring a fresh initial state for a known weak combination.
-            failure_followup = max(failure_followup, 2.0)
-            severity_weight = max(severity_weight, _SEVERITY_BONUS.get(sig.severity, 1.0) * 0.7)
+            failure_followup = max(failure_followup, 1.2 * decay)
+            severity_weight = max(
+                severity_weight, _SEVERITY_BONUS.get(sig.severity, 1.0) * 0.4 * decay
+            )
 
     # Slight efficiency bonus for simpler fault schedules (lower expected tool-call cost).
     fault_n = len(spec.fault_schedule.entries)
