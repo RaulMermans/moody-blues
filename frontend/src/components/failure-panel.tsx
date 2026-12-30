@@ -11,6 +11,10 @@ const COPY: Record<Failure["kind"], { title: string; body: string }> = {
     title: "This record failed verification",
     body: "Its contents did not match the published hash or schema, so no result is shown. A record that cannot be verified is never displayed as a finding.",
   },
+  unauthorized: {
+    title: "Authorization required",
+    body: "Private campaign evidence fails closed by default. Sign in as an operator or use a scoped read-only consumer token; only explicitly approved public demo evidence is shown without credentials.",
+  },
   unreachable: {
     title: "Evidence service unreachable",
     body: "The backend could not be reached, so nothing can be shown. No result is implied.",

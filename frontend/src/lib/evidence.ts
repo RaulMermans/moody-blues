@@ -19,7 +19,7 @@ const TIMEOUT_MS = 5000;
 
 export type Failure = {
   ok: false;
-  kind: "not_found" | "integrity" | "unreachable" | "error";
+  kind: "not_found" | "integrity" | "unauthorized" | "unreachable" | "error";
   message: string;
   requestId: string | null;
 };
@@ -51,9 +51,14 @@ async function read<T>(path: string): Promise<Loaded<T>> {
       kind:
         res.status === 404 || category === "not_found"
           ? "not_found"
-          : category === "evidence_integrity"
-            ? "integrity"
-            : "error",
+          : res.status === 401 ||
+              res.status === 403 ||
+              category === "unauthorized" ||
+              category === "forbidden"
+            ? "unauthorized"
+            : category === "evidence_integrity"
+              ? "integrity"
+              : "error",
       message: body?.error?.message ?? `HTTP ${res.status}`,
       requestId,
     };

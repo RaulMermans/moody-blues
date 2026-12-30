@@ -1,6 +1,7 @@
 export type CampaignSummaryItem = {
   campaign_id: string;
   campaign_name: string;
+  visibility: "public_demo" | "private";
   status: string;
   strategy: string;
   target_id: string;
@@ -19,6 +20,7 @@ export type CampaignSummaryItem = {
 
 export type CampaignListResponse = {
   schema_version: string;
+  access_role: "public_demo" | "campaign_reader" | "operator";
   campaigns: CampaignSummaryItem[];
 };
 
@@ -58,6 +60,7 @@ export type CampaignMinimizationSummary = {
 export type CampaignVerificationResult = {
   status: string;
   exit_code: number;
+  verified_export_sha256?: string | null;
   signer_key_id: string | null;
   producer_id: string | null;
   verification_authority: string | null;
@@ -68,6 +71,7 @@ export type CampaignVerificationResult = {
 
 export type CampaignDetailResponse = {
   schema_version: string;
+  visibility: "public_demo" | "private";
   export: {
     campaign_id: string;
     campaign_spec_sha256: string;

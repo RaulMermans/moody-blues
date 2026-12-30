@@ -120,3 +120,25 @@ def test_doctor_treats_checkout_tools_as_optional_in_installed_package_mode(
     assert "install-mode" in out
     assert "installed package" in out
     assert "All required checks passed." in out
+
+
+def test_backend_uses_only_declared_runtime_http_client() -> None:
+    """Regression guard (Sprint 30 §7): backend must import httpx2, never dev-only httpx."""
+    import ast
+
+    backend_root = REPO_ROOT / "backend" / "moody_blues"
+    offenders: list[str] = []
+    for py_file in sorted(backend_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "httpx" or alias.name.startswith("httpx."):
+                        offenders.append(f"{py_file.relative_to(REPO_ROOT)}:{node.lineno}")
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module is not None
+                and (node.module == "httpx" or node.module.startswith("httpx."))
+            ):
+                offenders.append(f"{py_file.relative_to(REPO_ROOT)}:{node.lineno}")
+    assert offenders == [], f"undeclared dev-only httpx import(s) found: {offenders}"

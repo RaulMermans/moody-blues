@@ -14,61 +14,72 @@ export const metadata: Metadata = {
 async function CampaignList() {
   const loaded = await listCampaigns();
   if (!loaded.ok) return <FailurePanel failure={loaded} />;
-  const { campaigns } = loaded.data;
+  const { campaigns, access_role } = loaded.data;
 
   if (campaigns.length === 0) {
     return (
-      <p className="text-sm leading-6 text-muted" data-testid="campaigns-empty">
-        No exported campaigns found in the configured read-only evidence directory. Run{" "}
-        <code className="font-mono text-xs text-foreground">moody-blues campaign-run</code> and
-        export to <code className="font-mono text-xs text-foreground">campaigns/&lt;id&gt;/</code>{" "}
-        to inspect results here.
-      </p>
+      <div className="flex flex-col gap-2" data-testid="campaigns-empty">
+        <p className="font-mono text-xs text-faint" data-testid="campaigns-access-role">
+          access_role={access_role}
+        </p>
+        <p className="text-sm leading-6 text-muted">
+          No campaigns available for this access scope. Only explicitly approved public demo
+          campaigns are shown without credentials; private campaigns require operator or
+          read-only consumer authorization.
+        </p>
+      </div>
     );
   }
 
   return (
-    <ol className="flex flex-col border-t border-line" data-testid="campaigns-list">
-      {campaigns.map((c) => (
-        <li
-          key={c.campaign_id}
-          className="flex flex-col gap-2 border-b border-line py-5"
-          data-testid="campaign-row"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Link
-              href={`/campaigns/${encodeURIComponent(c.campaign_id)}`}
-              className="text-base font-medium text-foreground underline-offset-4 hover:underline"
-            >
-              {c.campaign_name}
-            </Link>
-            <div className="flex flex-wrap items-center gap-2">
-              <Tag tone={c.unique_verified_failures > 0 ? "bad" : "good"}>
-                {c.unique_verified_failures} failure{c.unique_verified_failures === 1 ? "" : "s"}
-              </Tag>
-              <Tag
-                tone={
-                  c.verification_status === "valid_and_signed"
-                    ? "good"
-                    : c.verification_status === "valid_unsigned"
-                      ? "warn"
-                      : "bad"
-                }
+    <div className="flex flex-col gap-4">
+      <p className="font-mono text-xs text-faint" data-testid="campaigns-access-role">
+        access_role={access_role} · {campaigns.length} campaign{campaigns.length === 1 ? "" : "s"}
+      </p>
+      <ol className="flex flex-col border-t border-line" data-testid="campaigns-list">
+        {campaigns.map((c) => (
+          <li
+            key={c.campaign_id}
+            className="flex flex-col gap-2 border-b border-line py-5"
+            data-testid="campaign-row"
+            data-campaign-id={c.campaign_id}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Link
+                href={`/campaigns/${encodeURIComponent(c.campaign_id)}`}
+                className="text-base font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-truth"
               >
-                {c.verification_status}
-              </Tag>
+                {c.campaign_name}
+              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                <Tag tone="neutral">{c.visibility}</Tag>
+                <Tag tone={c.unique_verified_failures > 0 ? "bad" : "good"}>
+                  {c.unique_verified_failures} failure{c.unique_verified_failures === 1 ? "" : "s"}
+                </Tag>
+                <Tag
+                  tone={
+                    c.verification_status === "valid_and_signed"
+                      ? "good"
+                      : c.verification_status === "valid_unsigned"
+                        ? "warn"
+                        : "bad"
+                  }
+                >
+                  {c.verification_status}
+                </Tag>
+              </div>
             </div>
-          </div>
-          <p className="font-mono text-xs leading-5 text-muted">
-            {c.campaign_id} · target={c.target_id} ({c.target_kind}) · strategy={c.strategy} ·{" "}
-            scenarios={c.executed_scenarios}/{c.planned_scenarios} · delivered_rules=
-            {c.delivered_fault_rules}/{c.scheduled_fault_rules} · authority=
-            {c.verification_authority}
-            {c.signer_key_id ? ` · signer=${c.signer_key_id}` : ""}
-          </p>
-        </li>
-      ))}
-    </ol>
+            <p className="font-mono text-xs leading-5 text-muted">
+              {c.campaign_id} · target={c.target_id} ({c.target_kind}) · strategy={c.strategy} ·{" "}
+              scenarios={c.executed_scenarios}/{c.planned_scenarios} · delivered_rules=
+              {c.delivered_fault_rules}/{c.scheduled_fault_rules} · authority=
+              {c.verification_authority}
+              {c.signer_key_id ? ` · signer=${c.signer_key_id}` : ""}
+            </p>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 
