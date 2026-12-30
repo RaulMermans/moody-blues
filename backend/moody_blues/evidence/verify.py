@@ -1,7 +1,15 @@
-"""Read-only offline campaign evidence verifier (``campaign-verify``, Section 9).
+"""Read-only offline campaign evidence verifier (``campaign-verify``).
 
 Verifies exported campaign evidence bundles and signed manifests WITHOUT running Moody Blues'
 execution engine, opening network sockets, or executing any embedded commands.
+
+Guarantees (Sprint 30 §3.2):
+- ``verify_and_load_campaign_bundle`` parses ``CampaignEvidenceExport`` from the **exact bytes**
+  whose SHA-256 digest and size matched the manifest — preventing any mismatch or TOCTOU between
+  signed/verified artifacts and displayed evidence.
+- Rejects duplicate ``campaign_export`` artifact roles, duplicate artifact paths, directory vs.
+  manifest/export ``campaign_id`` mismatches, altered ``campaign_spec_sha256`` / config
+  fingerprints, duplicate JSON keys, Unicode NFC key collisions, and path traversal.
 
 Documented exit codes:
   0  valid_and_signed, or valid_unsigned (when --require-signature is not set)
@@ -16,7 +24,6 @@ Documented exit codes:
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -26,6 +33,7 @@ from moody_blues.contracts.campaigns import (
     CAMPAIGN_EXPORT_SCHEMA,
     CampaignEvidenceExport,
 )
+from moody_blues.evidence.canonical import CanonicalSerializationError, parse_json_strict
 from moody_blues.evidence.signing import (
     SIGNED_MANIFEST_SCHEMA,
     SignedEvidenceManifest,
@@ -78,6 +86,7 @@ class CampaignVerificationResult(BaseModel):
     campaign_id: str | None = None
     manifest_id: str | None = None
     export_schema_version: str | None = None
+    verified_export_sha256: str | None = None
     signer_key_id: str | None = None
     producer_id: str | None = None
     verification_authority: str | None = None
@@ -90,7 +99,8 @@ class CampaignVerificationResult(BaseModel):
     )
 
 
-def _check_accounting(export: CampaignEvidenceExport) -> list[VerificationIssue]:
+def check_campaign_accounting(export: CampaignEvidenceExport) -> list[VerificationIssue]:
+    """Validate internal accounting, lineage, and fingerprint consistency of a campaign export."""
     issues: list[VerificationIssue] = []
     rep = export.report
 
@@ -106,6 +116,17 @@ def _check_accounting(export: CampaignEvidenceExport) -> list[VerificationIssue]
             VerificationIssue(
                 code="campaign_id_mismatch",
                 message=f"Export campaign_id {export.campaign_id!r} != report {rep.campaign_id!r}",
+            )
+        )
+    cfg_spec_sha = export.execution_config_fingerprints.get("campaign_spec_sha256")
+    if cfg_spec_sha is not None and cfg_spec_sha != export.campaign_spec_sha256:
+        issues.append(
+            VerificationIssue(
+                code="campaign_spec_sha_mismatch",
+                message=(
+                    "export.campaign_spec_sha256 does not match "
+                    "execution_config_fingerprints['campaign_spec_sha256']."
+                ),
             )
         )
     verdict_sum = rep.pass_count + rep.violation_count + rep.inconclusive_count
@@ -198,18 +219,24 @@ def _resolve_safe_artifact_path(base_dir: Path, rel_path: str) -> Path | None:
     return resolved
 
 
-def verify_campaign_bundle(
+def verify_and_load_campaign_bundle(
     target_path: Path,
     *,
     keyring: TrustedKeyRing | None = None,
     require_signature: bool = False,
-) -> CampaignVerificationResult:
-    """Offline read-only verification of a signed manifest JSON, export JSON, or bundle dir."""
+    expected_campaign_id: str | None = None,
+) -> tuple[CampaignEvidenceExport | None, CampaignVerificationResult]:
+    """Verify a manifest/export/dir AND return the exact ``CampaignEvidenceExport`` verified.
+
+    Returns ``(export, verification_result)``. When structural integrity, hash verification,
+    schema validation, or artifact binding fails, ``export`` is ``None`` so callers cannot
+    accidentally display unverified or mismatched evidence.
+    """
     checks: list[str] = []
     issues: list[VerificationIssue] = []
 
     if not target_path.exists():
-        return CampaignVerificationResult(
+        return None, CampaignVerificationResult(
             status="missing_artifact",
             exit_code=STATUS_EXIT_CODES["missing_artifact"],
             issues=[VerificationIssue(code="path_not_found", message=f"Not found: {target_path}")],
@@ -226,7 +253,7 @@ def verify_campaign_bundle(
         elif (target_path / "campaign-export.json").is_file():
             export_path = target_path / "campaign-export.json"
         else:
-            return CampaignVerificationResult(
+            return None, CampaignVerificationResult(
                 status="missing_artifact",
                 exit_code=STATUS_EXIT_CODES["missing_artifact"],
                 issues=[
@@ -239,15 +266,15 @@ def verify_campaign_bundle(
     else:
         base_dir = target_path.parent
         try:
-            raw_obj = json.loads(target_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            return CampaignVerificationResult(
+            raw_obj = parse_json_strict(target_path.read_bytes())
+        except (OSError, UnicodeDecodeError, CanonicalSerializationError) as exc:
+            return None, CampaignVerificationResult(
                 status="damaged_evidence",
                 exit_code=STATUS_EXIT_CODES["damaged_evidence"],
                 issues=[VerificationIssue(code="invalid_json", message=str(exc))],
             )
         if not isinstance(raw_obj, dict):
-            return CampaignVerificationResult(
+            return None, CampaignVerificationResult(
                 status="damaged_evidence",
                 exit_code=STATUS_EXIT_CODES["damaged_evidence"],
                 issues=[VerificationIssue(code="not_json_object", message="Expected JSON object")],
@@ -259,7 +286,7 @@ def verify_campaign_bundle(
         elif sv == CAMPAIGN_EXPORT_SCHEMA:
             export_path = target_path
         else:
-            return CampaignVerificationResult(
+            return None, CampaignVerificationResult(
                 status="unsupported_version",
                 exit_code=STATUS_EXIT_CODES["unsupported_version"],
                 export_schema_version=str(sv) if sv is not None else None,
@@ -273,12 +300,14 @@ def verify_campaign_bundle(
 
     manifest: SignedEvidenceManifest | None = None
     sig_status: VerificationStatus = "valid_unsigned"
+    verified_export_bytes: bytes | None = None
+    verified_export_sha: str | None = None
 
     if manifest_path is not None:
         try:
-            raw_m = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            return CampaignVerificationResult(
+            raw_m = parse_json_strict(manifest_path.read_bytes())
+        except (OSError, UnicodeDecodeError, CanonicalSerializationError) as exc:
+            return None, CampaignVerificationResult(
                 status="damaged_evidence",
                 exit_code=STATUS_EXIT_CODES["damaged_evidence"],
                 issues=[VerificationIssue(code="manifest_unreadable", message=str(exc))],
@@ -286,7 +315,7 @@ def verify_campaign_bundle(
         if isinstance(raw_m, dict):
             m_ver = cast("dict[str, Any]", raw_m).get("schema_version")
             if m_ver != SIGNED_MANIFEST_SCHEMA:
-                return CampaignVerificationResult(
+                return None, CampaignVerificationResult(
                     status="unsupported_version",
                     exit_code=STATUS_EXIT_CODES["unsupported_version"],
                     issues=[
@@ -299,7 +328,7 @@ def verify_campaign_bundle(
         try:
             manifest = SignedEvidenceManifest.model_validate(raw_m)
         except ValidationError as exc:
-            return CampaignVerificationResult(
+            return None, CampaignVerificationResult(
                 status="damaged_evidence",
                 exit_code=STATUS_EXIT_CODES["damaged_evidence"],
                 issues=[
@@ -310,11 +339,30 @@ def verify_campaign_bundle(
             )
         checks.append("manifest_schema_valid")
 
-        # Verify all listed artifacts exist inside base_dir and match SHA-256 + size.
+        if expected_campaign_id is not None and manifest.campaign_id != expected_campaign_id:
+            return None, CampaignVerificationResult(
+                status="damaged_evidence",
+                exit_code=STATUS_EXIT_CODES["damaged_evidence"],
+                campaign_id=manifest.campaign_id,
+                manifest_id=manifest.manifest_id,
+                issues=[
+                    VerificationIssue(
+                        code="campaign_id_directory_mismatch",
+                        message=(
+                            f"Manifest campaign_id {manifest.campaign_id!r} does not match "
+                            f"expected campaign identifier {expected_campaign_id!r}."
+                        ),
+                    )
+                ],
+            )
+
+        # Verify all listed artifacts exist inside base_dir, are unique, and match SHA-256 + size.
+        seen_paths: set[Path] = set()
+        export_role_count = 0
         for art in manifest.artifacts:
             resolved = _resolve_safe_artifact_path(base_dir, art.path)
             if resolved is None:
-                return CampaignVerificationResult(
+                return None, CampaignVerificationResult(
                     status="damaged_evidence",
                     exit_code=STATUS_EXIT_CODES["damaged_evidence"],
                     campaign_id=manifest.campaign_id,
@@ -326,8 +374,37 @@ def verify_campaign_bundle(
                         )
                     ],
                 )
+            if resolved in seen_paths:
+                return None, CampaignVerificationResult(
+                    status="damaged_evidence",
+                    exit_code=STATUS_EXIT_CODES["damaged_evidence"],
+                    campaign_id=manifest.campaign_id,
+                    manifest_id=manifest.manifest_id,
+                    issues=[
+                        VerificationIssue(
+                            code="duplicate_artifact_path",
+                            message=f"Manifest references duplicate artifact path: {art.path!r}",
+                        )
+                    ],
+                )
+            seen_paths.add(resolved)
+            if art.role == "campaign_export":
+                export_role_count += 1
+                if export_role_count > 1:
+                    return None, CampaignVerificationResult(
+                        status="damaged_evidence",
+                        exit_code=STATUS_EXIT_CODES["damaged_evidence"],
+                        campaign_id=manifest.campaign_id,
+                        manifest_id=manifest.manifest_id,
+                        issues=[
+                            VerificationIssue(
+                                code="duplicate_campaign_export",
+                                message="Manifest lists more than one campaign_export artifact.",
+                            )
+                        ],
+                    )
             if not resolved.is_file():
-                return CampaignVerificationResult(
+                return None, CampaignVerificationResult(
                     status="missing_artifact",
                     exit_code=STATUS_EXIT_CODES["missing_artifact"],
                     campaign_id=manifest.campaign_id,
@@ -342,7 +419,7 @@ def verify_campaign_bundle(
             raw_bytes = resolved.read_bytes()
             actual_sha = hashlib.sha256(raw_bytes).hexdigest()
             if actual_sha != art.sha256 or len(raw_bytes) != art.byte_size:
-                return CampaignVerificationResult(
+                return None, CampaignVerificationResult(
                     status="damaged_evidence",
                     exit_code=STATUS_EXIT_CODES["damaged_evidence"],
                     campaign_id=manifest.campaign_id,
@@ -359,6 +436,8 @@ def verify_campaign_bundle(
                 )
             if art.role == "campaign_export":
                 export_path = resolved
+                verified_export_bytes = raw_bytes
+                verified_export_sha = actual_sha
         checks.append("artifact_hashes_valid")
 
         sig_status, sig_msg = verify_manifest_signature(manifest, keyring=keyring)
@@ -370,7 +449,7 @@ def verify_campaign_bundle(
             issues.append(VerificationIssue(code=sig_status, message=sig_msg))
 
     if export_path is None:
-        return CampaignVerificationResult(
+        return None, CampaignVerificationResult(
             status="missing_artifact",
             exit_code=STATUS_EXIT_CODES["missing_artifact"],
             campaign_id=manifest.campaign_id if manifest else None,
@@ -383,10 +462,22 @@ def verify_campaign_bundle(
             ],
         )
 
+    # Read raw bytes only when no manifest already read & hash-verified them.
+    if verified_export_bytes is None:
+        try:
+            verified_export_bytes = export_path.read_bytes()
+            verified_export_sha = hashlib.sha256(verified_export_bytes).hexdigest()
+        except OSError as exc:
+            return None, CampaignVerificationResult(
+                status="damaged_evidence",
+                exit_code=STATUS_EXIT_CODES["damaged_evidence"],
+                issues=[VerificationIssue(code="export_unreadable", message=str(exc))],
+            )
+
     try:
-        raw_exp = json.loads(export_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return CampaignVerificationResult(
+        raw_exp = parse_json_strict(verified_export_bytes)
+    except (UnicodeDecodeError, CanonicalSerializationError) as exc:
+        return None, CampaignVerificationResult(
             status="damaged_evidence",
             exit_code=STATUS_EXIT_CODES["damaged_evidence"],
             issues=[VerificationIssue(code="export_unreadable", message=str(exc))],
@@ -394,7 +485,7 @@ def verify_campaign_bundle(
     if isinstance(raw_exp, dict):
         e_ver = cast("dict[str, Any]", raw_exp).get("schema_version")
         if e_ver != CAMPAIGN_EXPORT_SCHEMA:
-            return CampaignVerificationResult(
+            return None, CampaignVerificationResult(
                 status="unsupported_version",
                 exit_code=STATUS_EXIT_CODES["unsupported_version"],
                 export_schema_version=str(e_ver),
@@ -408,7 +499,7 @@ def verify_campaign_bundle(
     try:
         export = CampaignEvidenceExport.model_validate(raw_exp)
     except ValidationError as exc:
-        return CampaignVerificationResult(
+        return None, CampaignVerificationResult(
             status="damaged_evidence",
             exit_code=STATUS_EXIT_CODES["damaged_evidence"],
             issues=[
@@ -416,6 +507,25 @@ def verify_campaign_bundle(
             ],
         )
     checks.append("export_schema_valid")
+
+    if expected_campaign_id is not None and export.campaign_id != expected_campaign_id:
+        return None, CampaignVerificationResult(
+            status="damaged_evidence",
+            exit_code=STATUS_EXIT_CODES["damaged_evidence"],
+            campaign_id=export.campaign_id,
+            manifest_id=manifest.manifest_id if manifest else None,
+            export_schema_version=export.schema_version,
+            verified_export_sha256=verified_export_sha,
+            issues=[
+                VerificationIssue(
+                    code="campaign_id_directory_mismatch",
+                    message=(
+                        f"Export campaign_id {export.campaign_id!r} does not match "
+                        f"expected campaign identifier {expected_campaign_id!r}."
+                    ),
+                )
+            ],
+        )
 
     if manifest is not None:
         if manifest.campaign_id != export.campaign_id:
@@ -432,17 +542,33 @@ def verify_campaign_bundle(
                     message="Manifest campaign_spec_sha256 does not match campaign export.",
                 )
             )
-        else:
+        if manifest.environment_fingerprint != export.environment_fingerprint:
+            issues.append(
+                VerificationIssue(
+                    code="manifest_environment_fingerprint_mismatch",
+                    message="Manifest environment_fingerprint does not match campaign export.",
+                )
+            )
+        if manifest.execution_config_fingerprints != export.execution_config_fingerprints:
+            issues.append(
+                VerificationIssue(
+                    code="manifest_config_fingerprints_mismatch",
+                    message=(
+                        "Manifest execution_config_fingerprints do not match campaign export."
+                    ),
+                )
+            )
+        if not any(i.code.startswith("manifest_") for i in issues):
             checks.append("manifest_lineage_consistent")
 
-    acct_issues = _check_accounting(export)
+    acct_issues = check_campaign_accounting(export)
     if not acct_issues:
         checks.append("campaign_accounting_consistent")
     else:
         issues.extend(acct_issues)
 
     # Determine final status & exit code with clear precedence:
-    # signature error > accounting error > require_signature > valid_and_signed / valid_unsigned
+    # signature error > accounting/lineage error > require_signature > valid
     final_status: VerificationStatus
     if sig_status in ("invalid_signature", "unknown_signer", "revoked_signer"):
         final_status = sig_status
@@ -461,15 +587,34 @@ def verify_campaign_bundle(
             )
         )
 
-    return CampaignVerificationResult(
+    result = CampaignVerificationResult(
         status=final_status,
         exit_code=exit_code,
         campaign_id=export.campaign_id,
         manifest_id=manifest.manifest_id if manifest else None,
         export_schema_version=export.schema_version,
+        verified_export_sha256=verified_export_sha,
         signer_key_id=manifest.signature.key_id if manifest and manifest.signature else None,
         producer_id=manifest.producer_id if manifest else None,
         verification_authority=export.verification_authority,
         checks_passed=checks,
         issues=issues,
     )
+    return export, result
+
+
+def verify_campaign_bundle(
+    target_path: Path,
+    *,
+    keyring: TrustedKeyRing | None = None,
+    require_signature: bool = False,
+    expected_campaign_id: str | None = None,
+) -> CampaignVerificationResult:
+    """Offline read-only verification of a signed manifest JSON, export JSON, or bundle dir."""
+    _export, result = verify_and_load_campaign_bundle(
+        target_path,
+        keyring=keyring,
+        require_signature=require_signature,
+        expected_campaign_id=expected_campaign_id,
+    )
+    return result

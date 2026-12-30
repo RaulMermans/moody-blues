@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from moody_blues import __version__
-from moody_blues.api.auth import OperatorGate
+from moody_blues.api.auth import CampaignAccessGate, OperatorGate
 from moody_blues.api.errors import install_error_handlers
 from moody_blues.api.middleware import RequestIdMiddleware
 from moody_blues.api.routes import (
@@ -35,7 +35,7 @@ log = logging.getLogger("moody_blues.app")
 
 
 def _secrets(settings: Settings) -> tuple[str, ...]:
-    held = (settings.vultr_api_key, settings.operator_token)
+    held = (settings.vultr_api_key, settings.operator_token, settings.campaign_reader_token)
     return tuple(s.get_secret_value() for s in held if s is not None)
 
 
@@ -88,6 +88,7 @@ def create_app(
     app.state.evidence = EvidenceStore(recorded_dir(settings), job_store)
     app.state.jobs = jobs
     app.state.operator_gate = OperatorGate(settings)
+    app.state.campaign_gate = CampaignAccessGate(settings)
 
     install_error_handlers(app)
     app.add_middleware(

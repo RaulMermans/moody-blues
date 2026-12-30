@@ -32,6 +32,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from moody_blues.contracts.campaigns import CampaignEvidenceExport
 from moody_blues.evidence.canonical import (
     CANONICAL_FORMAT_SPEC,
+    CanonicalFormat,
     canonical_json_bytes,
     canonical_sha256,
 )
@@ -109,7 +110,7 @@ class EvidenceSignatureBlock(_EvidenceModel):
     """Detached-style signature block embedded over the canonical unsigned manifest payload."""
 
     algorithm: Literal["Ed25519"] = "Ed25519"
-    canonical_format: Literal["mb-jcs-v1"] = CANONICAL_FORMAT_SPEC
+    canonical_format: CanonicalFormat = CANONICAL_FORMAT_SPEC
     key_id: str = Field(pattern=r"^mbk_[0-9a-f]{16}$")
     producer_id: str = Field(min_length=1, max_length=128)
     signed_at_utc: AwareDatetime
@@ -275,6 +276,7 @@ def sign_manifest(
     *,
     private_key_path: Path,
     producer_id: str | None = None,
+    canonical_format: CanonicalFormat = CANONICAL_FORMAT_SPEC,
 ) -> SignedEvidenceManifest:
     """Sign ``manifest`` canonically using an Ed25519 private key PEM file."""
     loaded = serialization.load_pem_private_key(private_key_path.read_bytes(), password=None)
@@ -284,10 +286,13 @@ def sign_manifest(
     kid = public_key_id(pub)
     eff_producer = producer_id or manifest.producer_id
     unsigned = manifest.model_copy(update={"producer_id": eff_producer, "signature": None})
-    payload_bytes = canonical_json_bytes(unsigned.unsigned_payload())
-    payload_sha = canonical_sha256(unsigned.unsigned_payload())
+    payload_bytes = canonical_json_bytes(
+        unsigned.unsigned_payload(), canonical_format=canonical_format
+    )
+    payload_sha = canonical_sha256(unsigned.unsigned_payload(), canonical_format=canonical_format)
     sig_bytes = loaded.sign(payload_bytes)
     sig_block = EvidenceSignatureBlock(
+        canonical_format=canonical_format,
         key_id=kid,
         producer_id=eff_producer,
         signed_at_utc=datetime.now(UTC),
@@ -316,7 +321,9 @@ def verify_manifest_signature(
     if sig is None:
         return "valid_unsigned", "Manifest has no cryptographic signature (unsigned evidence)."
 
-    expected_sha = canonical_sha256(manifest.unsigned_payload())
+    expected_sha = canonical_sha256(
+        manifest.unsigned_payload(), canonical_format=sig.canonical_format
+    )
     if sig.payload_sha256 != expected_sha:
         return (
             "invalid_signature",
@@ -340,7 +347,12 @@ def verify_manifest_signature(
         if public_key_id(loaded_pub) != sig.key_id:
             return "invalid_signature", "Keyring public key does not match declared key_id."
         sig_bytes = base64.b64decode(sig.signature_b64, validate=True)
-        loaded_pub.verify(sig_bytes, canonical_json_bytes(manifest.unsigned_payload()))
+        loaded_pub.verify(
+            sig_bytes,
+            canonical_json_bytes(
+                manifest.unsigned_payload(), canonical_format=sig.canonical_format
+            ),
+        )
     except (InvalidSignature, ValueError, TypeError) as exc:
         return "invalid_signature", f"Ed25519 signature verification failed: {type(exc).__name__}"
 

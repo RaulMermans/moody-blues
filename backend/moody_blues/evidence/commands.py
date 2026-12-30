@@ -76,6 +76,11 @@ def add_parsers(sub: argparse._SubParsersAction[Any]) -> None:  # pyright: ignor
     cap_src.add_argument("--capabilities-url", help="Receiver capabilities endpoint URL")
     cap_src.add_argument("--capabilities-file", type=Path, help="Local ReceiverCapabilities JSON")
     ed.add_argument("--token-env", help="Env var holding bearer/header token (never printed)")
+    ed.add_argument(
+        "--keyring",
+        type=Path,
+        help="Optional TrustedKeyRing JSON for pre-delivery signed-manifest verification",
+    )
     ed.add_argument("--dry-run", action="store_true")
     ed.add_argument("--json", action="store_true")
 
@@ -191,11 +196,17 @@ def _cmd_deliver(args: argparse.Namespace) -> int:
             authorized_origins=args.authorized_origin,
             bearer_token=token,
         )
+    keyring = (
+        TrustedKeyRing.model_validate_json(args.keyring.read_text(encoding="utf-8"))
+        if args.keyring is not None
+        else None
+    )
     res = deliver_evidence(
         artifact_path=args.artifact,
         destination_url=args.url,
         authorized_origins=args.authorized_origin,
         capabilities=caps,
+        keyring=keyring,
         bearer_token=token,
         dry_run=bool(args.dry_run),
     )
