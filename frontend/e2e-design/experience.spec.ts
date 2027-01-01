@@ -44,30 +44,32 @@ async function open(page: Page, path: string) {
 }
 
 test.describe("entry", () => {
-  test("the landing names both experiences and tells them apart", async ({ page }) => {
+  test("the landing clearly labels prerecorded evidence and links to developer onboarding", async ({
+    page,
+  }) => {
     await open(page, "/");
-    const sample = page.getByTestId("entry-sample");
-    await expect(sample).toContainText("Try a sample test");
-    await expect(sample).toContainText("A reference script, not an AI agent");
-    await expect(sample).toContainText("Operator token");
     const recorded = page.getByTestId("signature");
-    await expect(recorded).toContainText("Explore a real AI investigation");
+    await expect(recorded).toContainText("Prerecorded execution");
     await expect(recorded).toContainText("It is not running now");
-    // The website starts nothing for a visitor, and does not pretend an agent connects through it.
-    await expect(page.getByTestId("own-agent-note")).toContainText("not through this website");
+    await expect(page.getByRole("link", { name: /Connect your agent/i }).first()).toHaveAttribute(
+      "href",
+      "/connections",
+    );
   });
 
-  test("both entry points are in the first viewport on a laptop, and start on a phone's second", async ({ page }) => {
+  test("primary actions are visible in the first viewport on a laptop", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await open(page, "/");
-    for (const id of ["hero-sample", "open-signature"]) await expect(page.getByTestId(id)).toBeInViewport();
+    await expect(page.getByRole("link", { name: /Explore a real failure/i })).toBeInViewport();
+    await expect(page.getByRole("link", { name: /Connect your agent/i }).first()).toBeInViewport();
   });
 
-  test("no connection flow for outside agents exists", async ({ page }) => {
-    for (const path of ["/", "/operator"]) {
-      await open(page, path);
-      await expect(page.getByRole("main")).not.toContainText(/connect (your|an?) (own )?agent/i);
-    }
+  test("connections page guides CLI/SDK onboarding without executing untrusted code in browser", async ({
+    page,
+  }) => {
+    await open(page, "/connections");
+    await expect(page.getByTestId("onboarding-wizard")).toBeVisible();
+    await expect(page.getByRole("button", { name: /start run|execute agent/i })).toHaveCount(0);
   });
 
   test("a visitor without a token sees the tests and a way onward, and nothing that starts one", async ({ page }) => {

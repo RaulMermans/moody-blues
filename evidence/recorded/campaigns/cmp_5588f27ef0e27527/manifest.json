@@ -1,0 +1,41 @@
+{
+  "schema_version": "moody_blues.signed_manifest.v1",
+  "manifest_id": "mbm_0fd9b885537bd278",
+  "campaign_id": "cmp_5588f27ef0e27527",
+  "campaign_spec_sha256": "5588f27ef0e275271ffe5bcd4d07479a8ddfdaa91876e87e9807e80248331454",
+  "environment_fingerprint": "32e372e35d263f65cd36ec1243698d58b9f66d38f8a9be2299c51bbc69f8d261",
+  "execution_config_fingerprints": {
+    "campaign_spec_sha256": "5588f27ef0e275271ffe5bcd4d07479a8ddfdaa91876e87e9807e80248331454",
+    "world_config_sha256": "f14db4964441f8da576505be0f97eb6724e74b7ef47c1fde122098b0546bfcef"
+  },
+  "producer_id": "moody-blues-public-demo",
+  "created_at_utc": "2027-01-01T14:32:50.947431Z",
+  "contains_unredacted_payloads": false,
+  "artifacts": [
+    {
+      "role": "campaign_export",
+      "path": "campaign-export.json",
+      "schema_version": "moody_blues.campaign_export.v1",
+      "sha256": "410c6f6189979ed4bb05e7af01706eea78671346122fde97aa06602208700b5f",
+      "byte_size": 21140
+    }
+  ],
+  "authority_distinctions": {
+    "content_integrity": "SHA-256 hashes over canonical payloads and artifacts detect alteration or damage.",
+    "cryptographic_producer_attribution": "Ed25519 signature binds the canonical manifest to a producer key_id; it does NOT prove that claims inside the evidence are true.",
+    "trusted_execution_provenance": "Records whether execution ran in trusted_world_engine, isolated_sandbox, or trusted_operator_host.",
+    "authoritative_committed_state": "Established ONLY by TruthOracle inspecting read-only synthetic world committed state.",
+    "external_assertions": "ProtocolOracle observations and owner-confirmed manifests reflect observed interactions, never authoritative external business completion.",
+    "independent_evaluation": "Offline verification validates structure, hashes, accounting, and signatures without executing any embedded commands."
+  },
+  "signature_claim_boundary": "A valid signature establishes cryptographic producer attribution and canonical content integrity only; it does NOT prove that any claim or verdict is independently true.",
+  "signature": {
+    "algorithm": "Ed25519",
+    "canonical_format": "mb-jcs-v2",
+    "key_id": "mbk_e9baf3a3148c892c",
+    "producer_id": "moody-blues-public-demo",
+    "signed_at_utc": "2027-01-01T14:32:50.948746Z",
+    "payload_sha256": "89a17a32c757dbcb70bb3b738a7a65dfbbb68cef0a008d3a35f85fc72e5cbccc",
+    "signature_b64": "OgTP9iLUR6sHg0rd/LryIEoXMaBSmeXMMhpIcAa57kH0TCBJK5ibx/LWcwkJ8Zpq1SnPwSnH1SyGnT+zXyfYCw=="
+  }
+}

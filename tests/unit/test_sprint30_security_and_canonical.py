@@ -265,8 +265,15 @@ def test_signed_and_displayed_evidence_consistency_attacks(tmp_path: Path) -> No
         ring.model_dump_json(indent=2), encoding="utf-8"
     )
 
+    # Isolate from committed public demo campaigns so the private listing is asserted exactly.
     client = TestClient(
-        create_app(Settings(artifacts_dir=artifacts_root, operator_token=SecretStr(op_token)))
+        create_app(
+            Settings(
+                artifacts_dir=artifacts_root,
+                public_campaigns_dir=tmp_path / "empty_public",
+                operator_token=SecretStr(op_token),
+            )
+        )
     )
     headers = {"Authorization": f"Bearer {op_token}"}
 

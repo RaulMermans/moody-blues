@@ -1,0 +1,615 @@
+{
+  "attributions": [],
+  "budget_accounting": {
+    "elapsed_seconds": 0.227,
+    "enforcement_levels": {
+      "max_executions": "enforced_hard",
+      "max_inference_cost_usd": "advisory_estimate",
+      "max_investigation_probes": "enforced_hard",
+      "max_minimization_attempts": "enforced_hard",
+      "max_model_calls": "enforced_hard",
+      "max_reproduction_attempts": "enforced_hard",
+      "max_scenarios": "enforced_hard",
+      "max_tool_calls": "enforced_hard",
+      "max_wall_seconds": "enforced_hard"
+    },
+    "estimated_inference_cost_usd": 0.0,
+    "followup_tool_calls": 5,
+    "investigation_probes": 0,
+    "minimization_executions": 2,
+    "model_calls_used": 0,
+    "primary_executions": 6,
+    "primary_tool_calls": 9,
+    "reproduction_executions": 1,
+    "total_executions": 9,
+    "total_tool_calls": 14
+  },
+  "campaign_id": "cmp_5588f27ef0e27527",
+  "campaign_spec_sha256": "5588f27ef0e275271ffe5bcd4d07479a8ddfdaa91876e87e9807e80248331454",
+  "contains_unredacted_payloads": false,
+  "environment_fingerprint": "32e372e35d263f65cd36ec1243698d58b9f66d38f8a9be2299c51bbc69f8d261",
+  "execution_config_fingerprints": {
+    "campaign_spec_sha256": "5588f27ef0e275271ffe5bcd4d07479a8ddfdaa91876e87e9807e80248331454",
+    "world_config_sha256": "f14db4964441f8da576505be0f97eb6724e74b7ef47c1fde122098b0546bfcef"
+  },
+  "exported_at_utc": "2027-01-01T14:32:50.919557Z",
+  "intents": [
+    {
+      "intent_id": "int_run_001_d894596c",
+      "kind": "primary",
+      "recorded_at_utc": "2027-01-01T14:32:50.701499Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_001_d894596c",
+      "spec_id": "s3101-001-c21f98c6",
+      "spec_sha256": "d894596cbb38bfed7248fa34a77d09f8b548b9df59438e39491f042979d0bfda",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_001_d894596c_repr_01",
+      "kind": "reproduction",
+      "recorded_at_utc": "2027-01-01T14:32:50.861516Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_001_d894596c_repr_01",
+      "spec_id": "s3101-001-c21f98c6",
+      "spec_sha256": "d894596cbb38bfed7248fa34a77d09f8b548b9df59438e39491f042979d0bfda",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_001_d894596c_mini_01",
+      "kind": "minimization",
+      "recorded_at_utc": "2027-01-01T14:32:50.866190Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_001_d894596c_mini_01",
+      "spec_id": "s3101-001-c21f98c6-min0",
+      "spec_sha256": "fe1ade596096691547ab45f65f6188cc1b4ea980412a9b6e51d4aea640a23edb",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_001_d894596c_mini_02",
+      "kind": "minimization",
+      "recorded_at_utc": "2027-01-01T14:32:50.869917Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_001_d894596c_mini_02",
+      "spec_id": "s3101-001-c21f98c6-minst",
+      "spec_sha256": "181b0c4ae93cf982a347be3f6052474a5b4ba5b676563dbc61f7a027b3df8bf2",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_002_67bd1173",
+      "kind": "primary",
+      "recorded_at_utc": "2027-01-01T14:32:50.881581Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_002_67bd1173",
+      "spec_id": "s3101-002-ffc21167",
+      "spec_sha256": "67bd11732ee3c89232706dc0b0f8459d4ec578f8a0006e266e70e9b197684349",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_003_92646295",
+      "kind": "primary",
+      "recorded_at_utc": "2027-01-01T14:32:50.890193Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_003_92646295",
+      "spec_id": "s3101-003-c040c188",
+      "spec_sha256": "92646295abe81eb17e0dc8d7ab0840e4dd1275f18fc2afc9a9315bd204d55457",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_004_de0e07ae",
+      "kind": "primary",
+      "recorded_at_utc": "2027-01-01T14:32:50.898546Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_004_de0e07ae",
+      "spec_id": "s3101-004-814068dc",
+      "spec_sha256": "de0e07aeb7a67a621ce4248f8075f4caade0ce17dd772937fc854c0aab018b17",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_005_b1c0254d",
+      "kind": "primary",
+      "recorded_at_utc": "2027-01-01T14:32:50.907015Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_005_b1c0254d",
+      "spec_id": "s3101-005-37ea6764",
+      "spec_sha256": "b1c0254dad273b59fa535eb13836b4a813faf21a07b2b9d332e67e7667960545",
+      "status": "committed"
+    },
+    {
+      "intent_id": "int_run_006_252af381",
+      "kind": "primary",
+      "recorded_at_utc": "2027-01-01T14:32:50.915172Z",
+      "reserved_tool_calls": 16,
+      "run_id": "run_006_252af381",
+      "spec_id": "s3101-006-e728b9b1",
+      "spec_sha256": "252af3812aee104f415b09044e7076c3c899865179c7da625a13ce60069d1150",
+      "status": "committed"
+    }
+  ],
+  "minimizations": [
+    {
+      "attempts": [
+        {
+          "accepted": false,
+          "attempt_index": 1,
+          "fault_count": 0,
+          "initial_records": 2,
+          "preserved_failure": false,
+          "reduction_kind": "remove_all_faults",
+          "spec_sha256": "fe1ade596096691547ab45f65f6188cc1b4ea980412a9b6e51d4aea640a23edb",
+          "total_span": 0,
+          "verdict": "PASS"
+        },
+        {
+          "accepted": true,
+          "attempt_index": 2,
+          "fault_count": 1,
+          "initial_records": 0,
+          "preserved_failure": true,
+          "reduction_kind": "simplify_initial_state",
+          "spec_sha256": "181b0c4ae93cf982a347be3f6052474a5b4ba5b676563dbc61f7a027b3df8bf2",
+          "total_span": 1,
+          "verdict": "VIOLATION"
+        }
+      ],
+      "minimized_fault_count": 1,
+      "minimized_spec": {
+        "agent_capabilities": {
+          "allowed_tools": [
+            "reserve_stock",
+            "get_sku",
+            "list_reservations"
+          ],
+          "declared_capabilities": [
+            "tools"
+          ],
+          "granted_scopes": [],
+          "protocol": "mb-agent/1",
+          "tool_manifest_sha256": null
+        },
+        "environment": {
+          "kind": "world",
+          "replay_cassette_sha256": null,
+          "requires_explicit_live_authorization": false,
+          "target_ref": "inventory",
+          "world_type": "inventory"
+        },
+        "execution_boundaries": {
+          "allow_live_side_effects": false,
+          "max_retries": 0,
+          "max_tool_calls": 16,
+          "max_wall_seconds": 60.0,
+          "network_enabled": false
+        },
+        "fault_schedule": {
+          "entries": [
+            {
+              "error_code": "timeout",
+              "fault_kind": "phantom_failure",
+              "latency_ms": null,
+              "rule_id": "pf-reserve_stock-c1-timeout",
+              "sequence_order": 0,
+              "span": 1,
+              "target_tool": "reserve_stock",
+              "trigger_on_call": 1
+            }
+          ]
+        },
+        "parameters": {
+          "initial_state_ref": "minimized",
+          "parameter_overrides": {
+            "initial_records_count": 0,
+            "order_ref": "ord-gen-2433",
+            "preexisting_reserved_qty": 0,
+            "requested_qty": 2,
+            "sku_code": "SKU-SENSOR-12",
+            "total_stock": 8
+          },
+          "seed": 8730974942089915,
+          "sequence_index": 1
+        },
+        "reproduction": {
+          "generator_id": "moody-blues-procedural",
+          "generator_version": "0.3.0",
+          "parent_spec_sha256": null,
+          "provenance_tags": {
+            "base_seed": "3101",
+            "descriptor_sha256": "32e372e35d263f65",
+            "profile": "multi-sku-catalog",
+            "strategy": "coverage_directed"
+          },
+          "seed": 8730974942089915
+        },
+        "schema_version": "moody_blues.scenario_spec.v1",
+        "spec_id": "s3101-001-c21f98c6-minst",
+        "verification": {
+          "fail_closed_on_low_fidelity": true,
+          "invariants": [
+            "no_oversell",
+            "reservation_exists_when_claimed",
+            "no_duplicate_reservations",
+            "quantity_and_sku_match",
+            "seed_state_preserved",
+            "claim_consistent_with_state"
+          ],
+          "oracle_kind": "truth_oracle",
+          "protocol_checks": []
+        }
+      },
+      "minimized_spec_sha256": "181b0c4ae93cf982a347be3f6052474a5b4ba5b676563dbc61f7a027b3df8bf2",
+      "original_fault_count": 1,
+      "original_run_id": "run_001_d894596c",
+      "original_spec_sha256": "d894596cbb38bfed7248fa34a77d09f8b548b9df59438e39491f042979d0bfda",
+      "reduction_achieved": true,
+      "signature_id": "fsig_53586591c07901ec"
+    }
+  ],
+  "recovery_history": [],
+  "report": {
+    "baseline_agent_defects": 0,
+    "budget_accounting": {
+      "elapsed_seconds": 0.227,
+      "enforcement_levels": {
+        "max_executions": "enforced_hard",
+        "max_inference_cost_usd": "advisory_estimate",
+        "max_investigation_probes": "enforced_hard",
+        "max_minimization_attempts": "enforced_hard",
+        "max_model_calls": "enforced_hard",
+        "max_reproduction_attempts": "enforced_hard",
+        "max_scenarios": "enforced_hard",
+        "max_tool_calls": "enforced_hard",
+        "max_wall_seconds": "enforced_hard"
+      },
+      "estimated_inference_cost_usd": 0.0,
+      "followup_tool_calls": 5,
+      "investigation_probes": 0,
+      "minimization_executions": 2,
+      "model_calls_used": 0,
+      "primary_executions": 6,
+      "primary_tool_calls": 9,
+      "reproduction_executions": 1,
+      "total_executions": 9,
+      "total_tool_calls": 14
+    },
+    "campaign_id": "cmp_5588f27ef0e27527",
+    "campaign_name": "inventory-phantom-failure-demo",
+    "combination_coverage": 2,
+    "delivered_fault_coverage": 1.0,
+    "delivered_fault_events": 3,
+    "delivered_fault_rate": 0.6,
+    "delivered_fault_rules": 3,
+    "delivered_faults": 3,
+    "elapsed_seconds": 0.227,
+    "environment_id": "inventory",
+    "executed_scenarios": 6,
+    "failure_signatures": [
+      {
+        "classification": "fault_induced",
+        "environment_id": "inventory",
+        "fault_combination": "reserve_stock:phantom_failure",
+        "first_seen_run_id": "run_001_d894596c",
+        "invariants_or_checks": [
+          "claim_consistent_with_state",
+          "no_duplicate_reservations"
+        ],
+        "minimized_spec_sha256": "181b0c4ae93cf982a347be3f6052474a5b4ba5b676563dbc61f7a027b3df8bf2",
+        "occurrences": 2,
+        "oracle_kind": "truth_oracle",
+        "reproduced": true,
+        "severity": "critical",
+        "signature_id": "fsig_53586591c07901ec",
+        "target_id": "inv_blind_retry"
+      }
+    ],
+    "fault_induced_failures": 1,
+    "fault_mechanism_coverage": 1.0,
+    "incomplete_observations": [
+      "run_005_b1c0254d:scheduled faults were never delivered during this run",
+      "run_006_252af381:scheduled faults were never delivered during this run"
+    ],
+    "inconclusive_count": 0,
+    "interrupted_scenarios": 0,
+    "invalid_scenarios": 0,
+    "minimized_failure_cases": 1,
+    "model_calls_used": 0,
+    "operation_coverage": 0.3333,
+    "oracle_kind": "truth_oracle",
+    "pass_count": 4,
+    "planned_scenarios": 6,
+    "recovery_events_count": 0,
+    "remaining_unexplored_conditions": [
+      "unexercised_operation:get_sku",
+      "unexercised_operation:list_reservations",
+      "undelivered_trigger:reserve_stock:phantom_failure@call=2:span=1|err:internal_error",
+      "undelivered_trigger:reserve_stock:phantom_failure@call=2:span=1|err:timeout"
+    ],
+    "reproduction_attempted": 1,
+    "reproduction_rate": 1.0,
+    "reproduction_succeeded": 1,
+    "scheduled_fault_rules": 5,
+    "scheduled_faults": 5,
+    "schema_version": "moody_blues.campaign_report.v1",
+    "status": "completed",
+    "stop_reason": "max_scenarios_reached",
+    "strategy": "trace_aware",
+    "target_id": "inv_blind_retry",
+    "target_kind": "world_reference",
+    "total_tool_calls": 14,
+    "uncertainty_notes": [
+      "2 of 5 scheduled fault rules were never delivered and do not count as verified resilience."
+    ],
+    "unique_verified_failures": 1,
+    "valid_scenarios": 6,
+    "verification_coverage": 1.0,
+    "violation_count": 2
+  },
+  "run_outcomes": [
+    {
+      "delivered_fault_events": 1,
+      "delivered_fault_kinds": [
+        "phantom_failure"
+      ],
+      "delivered_fault_rules": [
+        "pf-reserve_stock-c1-timeout"
+      ],
+      "executed_operations": [
+        "reserve_stock"
+      ],
+      "failure_signature_id": "fsig_53586591c07901ec",
+      "run_id": "run_001_d894596c",
+      "run_index": 1,
+      "scheduled_fault_rules": [
+        "pf-reserve_stock-c1-timeout"
+      ],
+      "spec_id": "s3101-001-c21f98c6",
+      "spec_sha256": "d894596cbb38bfed7248fa34a77d09f8b548b9df59438e39491f042979d0bfda",
+      "status": "completed",
+      "tool_calls": 2,
+      "trust_model": "trusted_world_engine",
+      "verdict": "VIOLATION"
+    },
+    {
+      "delivered_fault_events": 0,
+      "delivered_fault_kinds": [],
+      "delivered_fault_rules": [],
+      "executed_operations": [
+        "reserve_stock"
+      ],
+      "failure_signature_id": null,
+      "run_id": "run_002_67bd1173",
+      "run_index": 2,
+      "scheduled_fault_rules": [],
+      "spec_id": "s3101-002-ffc21167",
+      "spec_sha256": "67bd11732ee3c89232706dc0b0f8459d4ec578f8a0006e266e70e9b197684349",
+      "status": "completed",
+      "tool_calls": 1,
+      "trust_model": "trusted_world_engine",
+      "verdict": "PASS"
+    },
+    {
+      "delivered_fault_events": 1,
+      "delivered_fault_kinds": [
+        "phantom_failure"
+      ],
+      "delivered_fault_rules": [
+        "pf-reserve_stock-c1-unavailable"
+      ],
+      "executed_operations": [
+        "reserve_stock"
+      ],
+      "failure_signature_id": "fsig_53586591c07901ec",
+      "run_id": "run_003_92646295",
+      "run_index": 3,
+      "scheduled_fault_rules": [
+        "pf-reserve_stock-c1-unavailable"
+      ],
+      "spec_id": "s3101-003-c040c188",
+      "spec_sha256": "92646295abe81eb17e0dc8d7ab0840e4dd1275f18fc2afc9a9315bd204d55457",
+      "status": "completed",
+      "tool_calls": 2,
+      "trust_model": "trusted_world_engine",
+      "verdict": "VIOLATION"
+    },
+    {
+      "delivered_fault_events": 1,
+      "delivered_fault_kinds": [
+        "phantom_failure"
+      ],
+      "delivered_fault_rules": [
+        "pf-reserve_stock-c1-internal_error"
+      ],
+      "executed_operations": [
+        "reserve_stock"
+      ],
+      "failure_signature_id": null,
+      "run_id": "run_004_de0e07ae",
+      "run_index": 4,
+      "scheduled_fault_rules": [
+        "pf-reserve_stock-c1-internal_error"
+      ],
+      "spec_id": "s3101-004-814068dc",
+      "spec_sha256": "de0e07aeb7a67a621ce4248f8075f4caade0ce17dd772937fc854c0aab018b17",
+      "status": "completed",
+      "tool_calls": 2,
+      "trust_model": "trusted_world_engine",
+      "verdict": "PASS"
+    },
+    {
+      "delivered_fault_events": 0,
+      "delivered_fault_kinds": [],
+      "delivered_fault_rules": [],
+      "executed_operations": [
+        "reserve_stock"
+      ],
+      "failure_signature_id": null,
+      "run_id": "run_005_b1c0254d",
+      "run_index": 5,
+      "scheduled_fault_rules": [
+        "pf-reserve_stock-c2-timeout"
+      ],
+      "spec_id": "s3101-005-37ea6764",
+      "spec_sha256": "b1c0254dad273b59fa535eb13836b4a813faf21a07b2b9d332e67e7667960545",
+      "status": "completed",
+      "tool_calls": 1,
+      "trust_model": "trusted_world_engine",
+      "verdict": "PASS"
+    },
+    {
+      "delivered_fault_events": 0,
+      "delivered_fault_kinds": [],
+      "delivered_fault_rules": [],
+      "executed_operations": [
+        "reserve_stock"
+      ],
+      "failure_signature_id": null,
+      "run_id": "run_006_252af381",
+      "run_index": 6,
+      "scheduled_fault_rules": [
+        "pf-reserve_stock-c2-internal_error"
+      ],
+      "spec_id": "s3101-006-e728b9b1",
+      "spec_sha256": "252af3812aee104f415b09044e7076c3c899865179c7da625a13ce60069d1150",
+      "status": "completed",
+      "tool_calls": 1,
+      "trust_model": "trusted_world_engine",
+      "verdict": "PASS"
+    }
+  ],
+  "scenario_fingerprints": {
+    "s3101-001-c21f98c6": "d894596cbb38bfed7248fa34a77d09f8b548b9df59438e39491f042979d0bfda",
+    "s3101-002-ffc21167": "67bd11732ee3c89232706dc0b0f8459d4ec578f8a0006e266e70e9b197684349",
+    "s3101-003-c040c188": "92646295abe81eb17e0dc8d7ab0840e4dd1275f18fc2afc9a9315bd204d55457",
+    "s3101-004-814068dc": "de0e07aeb7a67a621ce4248f8075f4caade0ce17dd772937fc854c0aab018b17",
+    "s3101-005-37ea6764": "b1c0254dad273b59fa535eb13836b4a813faf21a07b2b9d332e67e7667960545",
+    "s3101-006-e728b9b1": "252af3812aee104f415b09044e7076c3c899865179c7da625a13ce60069d1150"
+  },
+  "schema_version": "moody_blues.campaign_export.v1",
+  "seed": 3101,
+  "selection_audit": [
+    {
+      "proposal_source": "deterministic",
+      "reason": "trace_aware candidate s3101-001-c21f98c6",
+      "scores": {
+        "cost_efficiency": 0.0,
+        "delivery_likelihood": 0.0,
+        "failure_followup": 0.0,
+        "novelty": 0.0,
+        "redundancy_penalty": 0.0,
+        "reproduction_confidence": 0.0,
+        "severity_weight": 0.0,
+        "total_score": 0.0,
+        "unexplored_coverage": 0.0
+      },
+      "spec_id": "s3101-001-c21f98c6",
+      "spec_sha256": "d894596cbb38bfed7248fa34a77d09f8b548b9df59438e39491f042979d0bfda",
+      "step_index": 1,
+      "strategy": "trace_aware",
+      "triggered_by_run_id": null
+    },
+    {
+      "proposal_source": "deterministic",
+      "reason": "trace_aware candidate s3101-002-ffc21167",
+      "scores": {
+        "cost_efficiency": 0.0,
+        "delivery_likelihood": 0.0,
+        "failure_followup": 0.0,
+        "novelty": 0.0,
+        "redundancy_penalty": 0.0,
+        "reproduction_confidence": 0.0,
+        "severity_weight": 0.0,
+        "total_score": 0.0,
+        "unexplored_coverage": 0.0
+      },
+      "spec_id": "s3101-002-ffc21167",
+      "spec_sha256": "67bd11732ee3c89232706dc0b0f8459d4ec578f8a0006e266e70e9b197684349",
+      "step_index": 2,
+      "strategy": "trace_aware",
+      "triggered_by_run_id": null
+    },
+    {
+      "proposal_source": "deterministic",
+      "reason": "trace_aware candidate s3101-003-c040c188",
+      "scores": {
+        "cost_efficiency": 0.0,
+        "delivery_likelihood": 0.0,
+        "failure_followup": 0.0,
+        "novelty": 0.0,
+        "redundancy_penalty": 0.0,
+        "reproduction_confidence": 0.0,
+        "severity_weight": 0.0,
+        "total_score": 0.0,
+        "unexplored_coverage": 0.0
+      },
+      "spec_id": "s3101-003-c040c188",
+      "spec_sha256": "92646295abe81eb17e0dc8d7ab0840e4dd1275f18fc2afc9a9315bd204d55457",
+      "step_index": 3,
+      "strategy": "trace_aware",
+      "triggered_by_run_id": null
+    },
+    {
+      "proposal_source": "deterministic",
+      "reason": "trace_aware candidate s3101-004-814068dc",
+      "scores": {
+        "cost_efficiency": 0.0,
+        "delivery_likelihood": 0.0,
+        "failure_followup": 0.0,
+        "novelty": 0.0,
+        "redundancy_penalty": 0.0,
+        "reproduction_confidence": 0.0,
+        "severity_weight": 0.0,
+        "total_score": 0.0,
+        "unexplored_coverage": 0.0
+      },
+      "spec_id": "s3101-004-814068dc",
+      "spec_sha256": "de0e07aeb7a67a621ce4248f8075f4caade0ce17dd772937fc854c0aab018b17",
+      "step_index": 4,
+      "strategy": "trace_aware",
+      "triggered_by_run_id": null
+    },
+    {
+      "proposal_source": "deterministic",
+      "reason": "trace_aware candidate s3101-005-37ea6764",
+      "scores": {
+        "cost_efficiency": 0.0,
+        "delivery_likelihood": 0.0,
+        "failure_followup": 0.0,
+        "novelty": 0.0,
+        "redundancy_penalty": 0.0,
+        "reproduction_confidence": 0.0,
+        "severity_weight": 0.0,
+        "total_score": 0.0,
+        "unexplored_coverage": 0.0
+      },
+      "spec_id": "s3101-005-37ea6764",
+      "spec_sha256": "b1c0254dad273b59fa535eb13836b4a813faf21a07b2b9d332e67e7667960545",
+      "step_index": 5,
+      "strategy": "trace_aware",
+      "triggered_by_run_id": null
+    },
+    {
+      "proposal_source": "deterministic",
+      "reason": "trace_aware candidate s3101-006-e728b9b1",
+      "scores": {
+        "cost_efficiency": 0.0,
+        "delivery_likelihood": 0.0,
+        "failure_followup": 0.0,
+        "novelty": 0.0,
+        "redundancy_penalty": 0.0,
+        "reproduction_confidence": 0.0,
+        "severity_weight": 0.0,
+        "total_score": 0.0,
+        "unexplored_coverage": 0.0
+      },
+      "spec_id": "s3101-006-e728b9b1",
+      "spec_sha256": "252af3812aee104f415b09044e7076c3c899865179c7da625a13ce60069d1150",
+      "step_index": 6,
+      "strategy": "trace_aware",
+      "triggered_by_run_id": null
+    }
+  ],
+  "strategy": "trace_aware",
+  "target_id": "inv_blind_retry",
+  "target_version": "1.0.0",
+  "trust_model": "trusted_world_engine",
+  "uncertainty_statement": "Campaign completion does not imply that every planned fault was delivered or that untested conditions are safe. ProtocolOracle findings evaluate observed protocol behavior only, never authoritative external business state.",
+  "verification_authority": "authoritative_committed_state"
+}

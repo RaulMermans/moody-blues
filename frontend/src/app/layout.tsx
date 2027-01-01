@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 
+import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 
 import "./globals.css";
@@ -17,7 +18,8 @@ const archivo = localFont({
 export const metadata: Metadata = {
   // Each page names itself, so tabs, history and screen readers can tell them apart.
   title: { default: "MOODY BLUES", template: "%s · MOODY BLUES" },
-  description: "Test what agents do. Verify what actually happened. Controlled faults, an independent Oracle and reproducible evidence.",
+  description:
+    "Test how your AI agents behave when things go wrong. Controlled fault injection, independent state verification, and reproducible evidence.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -26,6 +28,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="flex min-h-full flex-col">
         <SiteHeader />
         {children}
+        <SiteFooter />
       </body>
     </html>
   );

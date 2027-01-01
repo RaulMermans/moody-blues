@@ -12,6 +12,7 @@ import { isModelEvidence } from "@/lib/evidence-types";
 import { formatWhen, humanize, modeNote, STRATEGY_LABEL } from "@/lib/labels";
 
 import { cycleHref } from "./investigator-view";
+import { FailureSequence } from "./failure-sequence";
 import { METHOD_HREF, RunPicker, runHref, targetLabel } from "./reality-view";
 import { Chevron, Tag, VerdictTag } from "./ui";
 
@@ -234,6 +235,7 @@ export function OverviewView({
             </h2>
             <StorySequence steps={stepsFrom(run, detail, shown)} hrefFor={hrefFor} />
           </section>
+          <FailureSequence investigationId={id} run={run} />
         </>
       ) : (
         <section aria-label="Result" className="rf-stack" data-testid="overview-no-run">
