@@ -15,3 +15,5 @@ f4885da1c5071bc1369924c72b2a28f781728e0b:tests/unit/test_mcp_proxy_cassette.py:g
 5c868cd0b5d398035ac461308a67a3d7c35cb754:tests/unit/test_mcp_proxy.py:jwt:362
 # False positive: Synthetic prompt-injection canary explicitly marked as bait, not a credential.
 5c868cd0b5d398035ac461308a67a3d7c35cb754:tests/unit/test_mcp_proxy_chaos.py:generic-api-key:376
+# False positive: PEM header denylist strings in delivery.py used to detect and reject private-key leakage, not a real key.
+8f98659a3df339bd853876bb80cce793e1422a9d:backend/moody_blues/evidence/delivery.py:private-key:71

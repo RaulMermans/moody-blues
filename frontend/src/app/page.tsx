@@ -2,108 +2,44 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { FailurePanel } from "@/components/failure-panel";
-import { InvestigationListView } from "@/components/investigation-list";
-import { StatusPanel } from "@/components/status-panel";
 import { HashFocus } from "@/components/hash-focus";
-import { Chevron, Eyebrow, LoadingPanel } from "@/components/ui";
-import { Headline } from "@/design/components/headline";
-import { OracleSeal } from "@/design/components/oracle-seal";
-import { sealFromRun } from "@/design/model";
+import { InvestigationListView } from "@/components/investigation-list";
+import {
+  type DemoWalkthroughData,
+  PublicDemoWalkthrough,
+} from "@/components/public-demo-walkthrough";
+import { StatusPanel } from "@/components/status-panel";
+import { Chevron, Eyebrow, LoadingPanel, Tag } from "@/components/ui";
+import { firstDivergence, sealFromRun } from "@/design/model";
+import { actsAfterFault, firstFault } from "@/design/outcome";
 import { disclosureLine, stateLine } from "@/design/story";
-import { getRun, listInvestigations } from "@/lib/evidence";
+import { getRun, listCampaigns, listInvestigations } from "@/lib/evidence";
 import type { StudyContext } from "@/lib/evidence-types";
-import { STRATEGY_LABEL } from "@/lib/labels";
+import { FAULT_LABEL, humanize, STRATEGY_LABEL } from "@/lib/labels";
 
-const FLOW = [
-  ["Choose a test", "A scenario with a controlled fault."],
-  ["Run it", "In an isolated sandbox, against a synthetic world."],
-  ["See what happened", "What the target saw and what was really saved."],
-  ["Explore the evidence", "Every call, record and hash behind the result."],
+const CONCEPTS = [
+  {
+    num: "01",
+    title: "What the agent tried to accomplish",
+    body: "Every run starts with an explicit objective and allowed tools — such as creating a customer record, reserving stock, or submitting a job.",
+  },
+  {
+    num: "02",
+    title: "What failure Moody Blues introduced",
+    body: "A deterministic fault is injected at the tool boundary: a phantom timeout after a real write, a stale read, or a partial failure.",
+  },
+  {
+    num: "03",
+    title: "What actually happened",
+    body: "An independent Oracle inspects committed state — catching duplicates, false completion claims, and unsafe recovery regardless of what the agent reported.",
+  },
 ] as const;
 
 const REPOSITORY = "https://github.com/RaulMermans/moody-blues/blob/main";
 const METHODOLOGY = `${REPOSITORY}/docs/evaluations/methodology.md`;
-const QUICKSTART = `${REPOSITORY}/docs/quickstart.md`;
 const LIMITATIONS = `${REPOSITORY}/docs/evaluation-and-limitations.md`;
 
-function HowItWorks() {
-  return (
-    <section id="how" aria-labelledby="how-title" className="rf-how">
-      <h2 id="how-title" className="rf-section-title">
-        How it works
-      </h2>
-      <ol className="rf-how-steps">
-        {FLOW.map(([title, body]) => (
-          <li key={title}>
-            <strong>{title}</strong>
-            {body}
-          </li>
-        ))}
-      </ol>
-      <details id="method" className="rf-fold" data-testid="method">
-        <summary>
-          <Chevron />
-          <span className="rf-fold-title">What a verdict does not show</span>
-        </summary>
-        <div className="rf-fold-body">
-          <p className="rf-body">
-            A verdict states what is true of one run&apos;s committed state. It does not say why. A delivered
-            fault is exposure, and saying a fault raised the chance of a failure needs a registered contrast
-            against a clean control. A rerun is not a control. An investigation record holds no such contrast,
-            so its page says that instead of guessing.{" "}
-            <a href={METHODOLOGY} className="rf-link">
-              Evaluation methodology
-            </a>
-          </p>
-        </div>
-      </details>
-    </section>
-  );
-}
-
-function SampleEntry() {
-  return (
-    <section aria-labelledby="sample-title" className="rf-entry-card" data-testid="entry-sample">
-      <p className="rf-label">Free · No AI model</p>
-      <h3 id="sample-title">Try a sample test</h3>
-      <p className="rf-body">
-        A safe rehearsal. A reference script, not an AI agent, works through a controlled failure.
-      </p>
-      <dl className="rf-entry-facts">
-        <div>
-          <dt className="rf-label">Target</dt>
-          <dd>Reference script</dd>
-        </div>
-        <div>
-          <dt className="rf-label">Cost</dt>
-          <dd>Free, no inference</dd>
-        </div>
-        <div>
-          <dt className="rf-label">Tests</dt>
-          <dd>Safe recovery, failure detection</dd>
-        </div>
-        <div>
-          <dt className="rf-label">To run one</dt>
-          <dd>Operator token</dd>
-        </div>
-      </dl>
-      <Link href="/operator" className="rf-cta rf-cta-quiet" data-testid="hero-sample">
-        Choose a test <span aria-hidden>→</span>
-      </Link>
-      <p className="rf-data" data-testid="own-agent-note">
-        No token? Clone the repository and run <code>make quickstart</code>. Your own Python agent connects through
-        the{" "}
-        <a href={QUICKSTART} className="rf-link">
-          SDK and command line
-        </a>
-        , not through this website.
-      </p>
-    </section>
-  );
-}
-
-/** The recorded case a visitor can open now. With none available, it says so by going to the list. */
-async function RecordedEntry() {
+async function GuidedDemo() {
   const list = await listInvestigations();
   const lead = list.ok
     ? list.data.items.find((i) => i.summary?.case?.kind === "verified_violation")?.summary
@@ -111,39 +47,117 @@ async function RecordedEntry() {
   const primary = lead?.case?.primary_run_id;
   const run = lead && primary ? await getRun(lead.investigation_id, primary) : null;
   const shown = run?.ok ? run.data : null;
-  const disclosure = shown ? disclosureLine(shown) : null;
+
+  if (!lead || !shown) {
+    return (
+      <section className="border border-line bg-surface p-5" data-testid="signature">
+        <p className="text-sm text-muted">
+          No recorded demonstration investigation is currently loaded from the evidence API.
+        </p>
+      </section>
+    );
+  }
+
+  const divergence = firstDivergence(shown);
+  const fault = firstFault(shown);
+  const broken = shown.actual.findings
+    .filter((f) => f.severity === "violation")
+    .map((f) => humanize(f.code));
+
+  const data: DemoWalkthroughData = {
+    investigationId: lead.investigation_id,
+    runId: shown.run_id,
+    caseTitle: lead.case?.title ?? "Verified failure investigation",
+    models: shown.reported_models,
+    taskPrompt:
+      shown.agent.mission?.text ??
+      "Create one new customer record with the specified attributes and verify that it exists.",
+    expectedOutcome: `Every rule the Oracle checks holds in committed state (${shown.actual.invariants_evaluated.length} evaluated), and the final status claim matches what was actually saved.`,
+    injectedFaultSummary: fault?.fault_injected
+      ? `Injected fault: ${FAULT_LABEL[fault.fault_injected] ?? humanize(fault.fault_injected)} (call #${fault.call_seq}).`
+      : `${shown.faults_delivered} controlled faults delivered during tool execution.`,
+    deliveredSummary: divergence?.agent_saw ?? fault?.delivered_summary ?? "Misleading tool response delivered",
+    actualAtFaultSummary: divergence?.actually ?? "Authoritative state diverged from delivered response",
+    agentReactionSummary: `After the injected failure, the agent ${actsAfterFault(shown)}.`,
+    claimStatus: shown.agent.claim ? shown.agent.claim.status : "no valid claim",
+    actualStateLine: stateLine(shown),
+    disclosure: disclosureLine(shown),
+    verdict: shown.verdict,
+    seal: sealFromRun(shown),
+    brokenInvariants: broken,
+    callCount: shown.agent.tool_events.length,
+    faultsDelivered: shown.faults_delivered,
+  };
+
+  return <PublicDemoWalkthrough data={data} />;
+}
+
+async function ActivitySnapshot() {
+  const [investigations, campaigns] = await Promise.all([listInvestigations(), listCampaigns()]);
+
+  const verifiedInvestigations = investigations.ok
+    ? investigations.data.items.filter((i) => i.integrity === "verified")
+    : [];
+  const violationInvestigations = verifiedInvestigations.filter(
+    (i) => i.summary?.outcome === "violation_verified",
+  ).length;
+  const campaignItems = campaigns.ok ? campaigns.data.campaigns : [];
+  const campaignFailures = campaignItems.reduce((sum, c) => sum + c.unique_verified_failures, 0);
+
   return (
-    <section aria-labelledby="signature" className="rf-entry-card" data-testid="signature">
-      <p className="rf-label">Recorded evidence{shown ? ` · ${shown.reported_models.join(", ")}` : ""}</p>
-      <h3 id="signature">Explore a real AI investigation</h3>
-      <p className="rf-body" data-testid="signature-story">
-        An authentic past run of an LLM agent, exported from its records. It is not running now.
-      </p>
-      {shown && lead ? (
-        <>
-          <p className="rf-crumb-title">{lead.case?.title}</p>
-          <dl className="rf-entry-facts" data-testid="outcome-strip">
-            <div>
-              <dt className="rf-label">Agent reported</dt>
-              <dd data-testid="strip-claim">{shown.agent.claim ? shown.agent.claim.status : "no valid claim"}</dd>
-            </div>
-            <div>
-              <dt className="rf-label">Actual outcome</dt>
-              <dd data-testid="strip-state">{stateLine(shown)}</dd>
-            </div>
-          </dl>
-          <div className="flex">
-            <OracleSeal state={sealFromRun(shown)} size="sm" labelTestId="strip-verdict" />
-          </div>
-          {disclosure ? <p className="rf-data">{disclosure}</p> : null}
-        </>
-      ) : null}
+    <section aria-labelledby="activity-title" className="grid gap-4 md:grid-cols-3">
+      <h2 id="activity-title" className="sr-only">
+        Current testing activity
+      </h2>
+
       <Link
-        href={lead ? `/investigations/${lead.investigation_id}` : "#investigations"}
-        className="rf-cta"
-        data-testid="open-signature"
+        href="/findings"
+        className="group flex flex-col justify-between gap-3 border border-line bg-surface p-5 transition-colors hover:border-foreground/40"
       >
-        Open the recorded run <span aria-hidden>→</span>
+        <div className="flex items-center justify-between gap-2">
+          <span className="rf-label">Recorded investigations</span>
+          <Tag tone={violationInvestigations > 0 ? "bad" : "neutral"}>
+            {violationInvestigations} verified violation{violationInvestigations === 1 ? "" : "s"}
+          </Tag>
+        </div>
+        <p className="font-mono text-2xl font-semibold tabular-nums text-foreground">
+          {verifiedInvestigations.length}
+        </p>
+        <p className="text-xs leading-5 text-muted group-hover:text-foreground">
+          Explore side-by-side failure timelines and independent Oracle verdicts →
+        </p>
+      </Link>
+
+      <Link
+        href="/campaigns"
+        className="group flex flex-col justify-between gap-3 border border-line bg-surface p-5 transition-colors hover:border-foreground/40"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="rf-label">Adaptive campaigns</span>
+          <Tag tone={campaignFailures > 0 ? "bad" : "good"}>
+            {campaignFailures} unique failure{campaignFailures === 1 ? "" : "s"}
+          </Tag>
+        </div>
+        <p className="font-mono text-2xl font-semibold tabular-nums text-foreground">
+          {campaignItems.length}
+        </p>
+        <p className="text-xs leading-5 text-muted group-hover:text-foreground">
+          Inspect dynamic fault campaigns, coverage, and CLI generator →
+        </p>
+      </Link>
+
+      <Link
+        href="/connections"
+        className="group flex flex-col justify-between gap-3 border border-line bg-surface p-5 transition-colors hover:border-foreground/40"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="rf-label">Connect your agent</span>
+          <Tag tone="truth">5 integration paths</Tag>
+        </div>
+        <p className="font-mono text-2xl font-semibold text-foreground">SDK · MCP · CLI</p>
+        <p className="text-xs leading-5 text-muted group-hover:text-foreground">
+          Follow the 6-step developer onboarding to test your own agent →
+        </p>
       </Link>
     </section>
   );
@@ -152,7 +166,7 @@ async function RecordedEntry() {
 function StudyNote({ study }: { study: StudyContext }) {
   const rows = Object.keys(study.units_planned);
   return (
-    <section aria-labelledby="study" className="border-t border-line pt-4" data-testid="study-note">
+    <section aria-labelledby="study" className="border-t border-line pt-5" data-testid="study-note">
       <Eyebrow>Registered benchmark · {study.manifest_id}</Eyebrow>
       <h2 id="study" className="mt-2 font-mono text-sm text-foreground">
         {study.conclusion}
@@ -177,19 +191,24 @@ function StudyNote({ study }: { study: StudyContext }) {
   );
 }
 
-async function Evidence() {
+async function EvidenceSection() {
   const list = await listInvestigations();
   if (!list.ok) return <FailurePanel failure={list} />;
   return (
     <>
       <section id="investigations" aria-labelledby="investigations-title" className="flex flex-col gap-3">
         <div className="rf-section-head">
-          <h2 id="investigations-title" className="rf-section-title">
-            Investigations
-          </h2>
-          <p className="text-sm text-muted">
-            Recorded runs are real past executions. None of them is running now.
-          </p>
+          <div>
+            <h2 id="investigations-title" className="rf-section-title">
+              Recorded investigations
+            </h2>
+            <p className="mt-1 text-sm text-muted">
+              Real past executions exported with SHA-256 hashes. None of them is running now.
+            </p>
+          </div>
+          <Link href="/findings" className="rf-link text-sm">
+            View all findings →
+          </Link>
         </div>
         <InvestigationListView items={list.data.items} />
       </section>
@@ -200,34 +219,87 @@ async function Evidence() {
 
 export default function Home() {
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-12 px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
-      <header className="rf-hero" data-testid="hero">
-        <h1 className="rf-label">MOODY BLUES</h1>
-        <Headline as="h2" first="Test what agents do." second="Verify what actually happened." />
-        <p className="rf-hero-lead">
-          Run agents against controlled failures, catch incorrect outcomes, and reproduce verified issues with
-          independent evidence.
+    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-12 px-4 pb-16 pt-8 sm:px-6 sm:pt-12">
+      {/* Hero: clear 30-second product positioning */}
+      <header className="flex flex-col gap-5 border-b border-line pb-10" data-testid="hero">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rf-label">Agent reliability platform</span>
+          <Tag tone="neutral">Deterministic fault injection</Tag>
+          <Tag tone="truth">Independent Oracle</Tag>
+        </div>
+        <h1 className="max-w-4xl font-[var(--rf-font-display)] text-3xl font-semibold leading-[1.06] tracking-[-0.02em] text-foreground sm:text-5xl">
+          Test how your AI agents behave when things go wrong.
+        </h1>
+        <p className="max-w-2xl text-base leading-7 text-muted sm:text-lg">
+          Moody Blues deliberately introduces controlled failures into agent workflows and checks
+          whether the agent handled them correctly — independently of what the agent reported.
         </p>
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <a href="#demo-walkthrough" className="rf-cta">
+            Explore a real failure <span aria-hidden>↓</span>
+          </a>
+          <Link href="/connections" className="rf-cta rf-cta-quiet">
+            Connect your agent <span aria-hidden>→</span>
+          </Link>
+          <Link
+            href="/campaigns"
+            className="inline-flex min-h-11 items-center px-3 text-sm text-muted transition-colors hover:text-foreground"
+          >
+            Browse campaigns
+          </Link>
+        </div>
+
+        {/* Three core concepts */}
+        <ol className="mt-4 grid gap-4 border-t border-line pt-6 md:grid-cols-3">
+          {CONCEPTS.map((c) => (
+            <li key={c.num} className="flex flex-col gap-1.5">
+              <span className="font-mono text-xs text-faint">{c.num}</span>
+              <h2 className="text-sm font-semibold text-foreground">{c.title}</h2>
+              <p className="text-sm leading-6 text-muted">{c.body}</p>
+            </li>
+          ))}
+        </ol>
       </header>
 
-      <div className="rf-entry" data-testid="entry">
-        <SampleEntry />
-        <Suspense fallback={<div className="rf-signature-hold" />}>
-          <RecordedEntry />
-        </Suspense>
-      </div>
+      {/* Flagship interactive guided demo built from real recorded evidence */}
+      <Suspense fallback={<LoadingPanel label="Loading recorded failure walkthrough" />}>
+        <GuidedDemo />
+      </Suspense>
 
-      <HowItWorks />
+      {/* Current testing activity snapshot */}
+      <Suspense fallback={<LoadingPanel label="Loading testing activity summary" />}>
+        <ActivitySnapshot />
+      </Suspense>
 
+      {/* Methodological honesty fold */}
+      <details id="method" className="rf-fold" data-testid="method">
+        <summary>
+          <Chevron />
+          <span className="rf-fold-title">What a verdict does and does not show</span>
+          <span className="rf-fold-meta">State verification vs. causal claims</span>
+        </summary>
+        <div className="rf-fold-body">
+          <p className="rf-body">
+            A verdict states what is true of one run&apos;s committed state. It does not say why. A
+            delivered fault is exposure, and saying a fault raised the chance of a failure needs a
+            registered contrast against a clean control. A rerun is not a control. An investigation
+            record holds no such contrast, so its page says that instead of guessing.{" "}
+            <a href={METHODOLOGY} className="rf-link">
+              Evaluation methodology
+            </a>
+          </p>
+        </div>
+      </details>
+
+      {/* Recorded investigations list + study note */}
       <Suspense
         fallback={
-          // Holds the space the evidence will take, so what follows does not jump when it streams in.
           <div className="min-h-screen">
             <LoadingPanel label="Loading investigations from the evidence API" />
           </div>
         }
       >
-        <Evidence />
+        <EvidenceSection />
       </Suspense>
 
       <StatusPanel />

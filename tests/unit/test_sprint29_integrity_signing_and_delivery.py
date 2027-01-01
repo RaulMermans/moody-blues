@@ -509,7 +509,11 @@ def test_readonly_campaign_api_and_path_traversal_refusal(tmp_path: Path) -> Non
     from pydantic import SecretStr
 
     op_token = "operator-token-sprint29-30-security-test-1234"
-    settings = Settings(artifacts_dir=artifacts_root, operator_token=SecretStr(op_token))
+    settings = Settings(
+        artifacts_dir=artifacts_root,
+        public_campaigns_dir=tmp_path / "empty_public",
+        operator_token=SecretStr(op_token),
+    )
     client = TestClient(create_app(settings))
     auth_headers = {"Authorization": f"Bearer {op_token}"}
 

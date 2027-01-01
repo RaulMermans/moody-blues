@@ -1,0 +1,15 @@
+{
+  "schema_version": "moody_blues.trusted_keyring.v1",
+  "keys": [
+    {
+      "key_id": "mbk_e9baf3a3148c892c",
+      "producer_id": "moody-blues-public-demo",
+      "algorithm": "Ed25519",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXpeoO/yXCkEqb4e+tG4lRrh9aRFRXvsjBnYiZsWuzr4=\n-----END PUBLIC KEY-----\n",
+      "created_at_utc": "2027-01-01T14:32:50.687025Z",
+      "revoked": false,
+      "revoked_at_utc": null,
+      "revocation_reason": null
+    }
+  ]
+}

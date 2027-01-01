@@ -10,8 +10,13 @@ interface Integration {
 test("renders product identity", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveTitle("MOODY BLUES");
-  await expect(page.getByRole("heading", { level: 1, name: "MOODY BLUES" })).toBeVisible();
-  await expect(page.getByText("Test what agents do.")).toBeVisible();
+  await expect(
+    page.getByRole("heading", {
+      level: 1,
+      name: "Test how your AI agents behave when things go wrong.",
+    }),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "MOODY BLUES" })).toBeVisible();
 });
 
 test("shows the real backend connection and integration states", async ({ page, request }) => {

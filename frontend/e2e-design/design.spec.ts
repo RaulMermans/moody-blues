@@ -355,12 +355,11 @@ test.describe("truth", () => {
   test("the landing keeps the qualifying disclosure and points at a real failure", async ({ page }) => {
     await page.goto("/");
     await settled(page);
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("MOODY BLUES");
-    await expect(page.getByRole("heading", { level: 2 }).first()).toHaveText(
-      "Test what agents do. Verify what actually happened.",
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "Test how your AI agents behave when things go wrong.",
     );
     await expect(page.getByTestId("hero")).toContainText(
-      "Run agents against controlled failures, catch incorrect outcomes, and reproduce verified issues with independent evidence.",
+      "Moody Blues deliberately introduces controlled failures into agent workflows",
     );
     await expect(page.getByText("not concealment").first()).toBeVisible();
     await page.getByTestId("open-signature").click();
@@ -642,20 +641,21 @@ test.describe("the investigation journey", () => {
     await expect(page.getByTestId("method")).toContainText("A rerun is not a control");
   });
 
-  test("the landing states the journey in four steps and keeps How it works without the evidence", async ({ page }) => {
+  test("the landing explains the three core concepts and orders demo before investigations", async ({
+    page,
+  }) => {
     await page.goto("/");
     await settled(page);
-    await expect(page.locator(".rf-how-steps strong")).toHaveText([
-      "Choose a test",
-      "Run it",
-      "See what happened",
-      "Explore the evidence",
+    await expect(page.getByTestId("hero").locator("ol h2")).toHaveText([
+      "What the agent tried to accomplish",
+      "What failure Moody Blues introduced",
+      "What actually happened",
     ]);
     const signature = await page.getByTestId("signature").boundingBox();
-    const how = await page.locator("#how").boundingBox();
+    const method = await page.getByTestId("method").boundingBox();
     const list = await page.locator("#investigations").boundingBox();
-    expect(signature!.y).toBeLessThan(how!.y);
-    expect(how!.y).toBeLessThan(list!.y);
+    expect(signature!.y).toBeLessThan(method!.y);
+    expect(method!.y).toBeLessThan(list!.y);
   });
 
   test("each tab is reachable at phone widths, with nothing hidden in overflow", async ({ page }) => {

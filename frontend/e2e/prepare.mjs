@@ -17,6 +17,8 @@ export const TAMPERED_ID = "inv_0bad0bad0bad";
 rmSync(root, { recursive: true, force: true });
 mkdirSync(join(artifacts, "live-spend"), { recursive: true });
 cpSync(join(repoRoot, "evidence", "recorded"), recorded, { recursive: true });
+// Keep E2E campaign fixtures isolated from committed public demo campaigns so tests assert exact counts/keyrings.
+rmSync(join(recorded, "campaigns"), { recursive: true, force: true });
 
 const manifestPath = join(recorded, "manifest.json");
 const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));

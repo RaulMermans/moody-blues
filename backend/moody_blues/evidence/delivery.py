@@ -67,12 +67,17 @@ _PROHIBITED_KEYS = frozenset(
         "private_key",
     }
 )
-_PRIVATE_KEY_MARKERS = (
-    "-----BEGIN PRIVATE KEY-----",
-    "-----BEGIN RSA PRIVATE KEY-----",
-    "-----BEGIN EC PRIVATE KEY-----",
-    "-----BEGIN OPENSSH PRIVATE KEY-----",
-    "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+_PEM_HEADER_PREFIX = "-----BEGIN "
+_PEM_HEADER_SUFFIX = "-----"
+_PRIVATE_KEY_MARKERS = tuple(
+    f"{_PEM_HEADER_PREFIX}{label}{_PEM_HEADER_SUFFIX}"
+    for label in (
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+    )
 )
 # Cryptographic / digest fields whose base64 or hex strings are not secret tokens.
 _REDACTION_EXEMPT_KEYS = frozenset(
